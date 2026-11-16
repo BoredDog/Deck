@@ -46,8 +46,12 @@ enum PlanModels { static let all: [any PersistentModel.Type] = [Habit.self, Week
     static func seal(mood: Int, text: String) -> Data? { try? Vault.seal("\(mood)\n\(text)") }
 }
 
-/// Reads "Lunch with Sam Friday 1pm" into a title and a date.
+/// Reads "Lunch with Sam Friday 1pm for 30 min" into a title, a date and a length in minutes (60 when not said).
 enum QuickAdd {
+    /// "for an hour", "for half an hour", "for 30 min", "for 1.5 hours", the same as the phone's QuickParse.kt.
+    private static let duration = try! NSRegularExpression(
+        pattern: #"\bfor\s+(?:(?:an?|one)\s+(?:hour|hr)|(half)\s+an\s+hour|(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m))\b"#,
+        options: .caseInsensitive)
     private static let timeWords = try! NSRegularExpression(
         pattern: #"\d{1,2}(:\d{2})?\s*(am|pm|a\.m\.|p\.m\.)|\d{1,2}:\d{2}|\bnoon\b|\bmidnight\b|\bat \d{1,2}\b"#,
         options: .caseInsensitive)
@@ -55,11 +59,17 @@ enum QuickAdd {
 
     /// Relative words ("tomorrow") resolve against the system clock (NSDataDetector has no public reference date);
     /// `now` is used to push a time that already passed today ("call mom at 5pm" said at 6pm) to tomorrow.
-    static func parse(_ text: String, now: Date) -> (title: String, date: Date?, hasTime: Bool) {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func parse(_ text: String, now: Date) -> (title: String, date: Date?, hasTime: Bool, minutes: Int) {
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var minutes = 60
+        if let m = duration.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), let r = Range(m.range, in: text) {
+            func group(_ i: Int) -> String? { Range(m.range(at: i), in: text).map { String(text[$0]) } }
+            let n = group(1) != nil ? 30 : group(2).flatMap(Double.init).map { group(3)!.lowercased().hasPrefix("h") ? Int($0 * 60) : Int($0) } ?? 60
+            if n > 0 { minutes = n; text = text.replacingCharacters(in: r, with: " ").trimmingCharacters(in: .whitespaces) }
+        }
         guard let det = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue),
               let m = det.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              var date = m.date, let r = Range(m.range, in: text) else { return (text, nil, false) }
+              var date = m.date, let r = Range(m.range, in: text) else { return (text, nil, false, minutes) }
         let phrase = String(text[r])
         let hasTime = timeWords.firstMatch(in: phrase, range: NSRange(phrase.startIndex..., in: phrase)) != nil
         let cal = Calendar.current
@@ -73,7 +83,7 @@ enum QuickAdd {
         while let w = words.last, fillers.contains(w.lowercased()) { words.removeLast() }
         while let w = words.first, fillers.contains(w.lowercased()) { words.removeFirst() }
         let title = words.joined(separator: " ")
-        return (title.isEmpty ? text : title, date, hasTime)
+        return (title.isEmpty ? text : title, date, hasTime, minutes)
     }
 }
 
@@ -165,6 +175,12 @@ enum Days {
         }
     }
 
+    /// Every incomplete reminder, for the phone link.
+    func openTasks() async -> [PlanTask] {
+        guard reminderAccess else { return [] }
+        return await reminders(store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil))
+    }
+
     private func reminders(_ predicate: NSPredicate) async -> [PlanTask] {
         await withCheckedContinuation { cont in
             store.fetchReminders(matching: predicate) { list in
@@ -214,8 +230,38 @@ enum Days {
     func quickAdd(_ text: String) {
         let p = QuickAdd.parse(text, now: .now)
         guard !p.title.isEmpty else { return }
-        if let date = p.date, p.hasTime, calendarAccess { addEvent(p.title, start: date) }
+        if let date = p.date, p.hasTime, calendarAccess { addEvent(p.title, start: date, minutes: p.minutes) }
         else { addTask(p.title, due: p.date, hasTime: p.hasTime) }
+    }
+
+    /// Calendars that take new events, Outlook's first.
+    var writableCalendars: [EKCalendar] {
+        store.calendars(for: .event).filter(\.allowsContentModifications).sorted { Self.isOutlook($0) && !Self.isOutlook($1) }
+    }
+
+    /// An Exchange account, or one named Outlook, Microsoft or Exchange.
+    static func isOutlook(_ c: EKCalendar) -> Bool {
+        c.source.sourceType == .exchange || ["Outlook", "Microsoft", "Exchange"].contains { c.source.title.localizedCaseInsensitiveContains($0) }
+    }
+
+    /// Quick add's calendar: the one picked before if it's still there, else Outlook's, else the default.
+    func quickAddCalendar(id: String) -> EKCalendar? {
+        let list = writableCalendars
+        return list.first { $0.calendarIdentifier == id } ?? list.first(where: Self.isOutlook) ?? store.defaultCalendarForNewEvents
+    }
+
+    /// An event from quick add, with an alert 15 minutes before, or at 6 pm the evening before for an all-day one.
+    func addQuickEvent(_ title: String, start: Date, minutes: Int, allDay: Bool, calendar: EKCalendar?) -> Bool {
+        let e = EKEvent(eventStore: store)
+        e.title = title
+        e.isAllDay = allDay
+        e.startDate = start
+        e.endDate = allDay ? start : start + Double(minutes * 60)
+        e.calendar = calendar ?? store.defaultCalendarForNewEvents
+        e.addAlarm(EKAlarm(relativeOffset: allDay ? -6 * 3600 : -15 * 60))
+        guard (try? store.save(e, span: .thisEvent)) != nil else { return false }
+        Task { await refresh() }
+        return true
     }
 
     func complete(_ task: PlanTask) {

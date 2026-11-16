@@ -71,6 +71,9 @@ struct SettingsView: View {
                 PanelSettingsSection()
                 NotesSettingsSection()
 
+                section("Phone")
+                PhoneSettings()
+
                 section("Clipboard")
                 Tile {
                     Toggle("Remember what I copy", isOn: $clipboardOn)

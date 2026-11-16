@@ -103,6 +103,7 @@ struct QuickPanelView: View {
         let on = { PanelTile.isOn($0, in: tiles) }
         ScrollView {
             VStack(spacing: 8) {
+                if on(.quickAdd) { QuickAddTile() }
                 if on(.focus) || on(.next) {
                     HStack(alignment: .top, spacing: 8) {
                         if on(.focus) { FocusTile().frame(maxHeight: .infinity) }

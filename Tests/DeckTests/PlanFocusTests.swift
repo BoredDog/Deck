@@ -52,6 +52,30 @@ final class PlanFocusTests: XCTestCase {
         XCTAssertTrue(p.hasTime)
     }
 
+    func testDurations() {
+        let cases = ["Gym tomorrow 6pm for an hour": 60, "Gym tomorrow 6pm for one hr": 60, "Gym tomorrow 6pm for half an hour": 30,
+                     "Gym tomorrow 6pm for 30 min": 30, "Gym tomorrow 6pm for 45 mins": 45, "Gym tomorrow 6pm for 20 minutes": 20,
+                     "Gym tomorrow 6pm for 15m": 15, "Gym tomorrow 6pm for 2 hours": 120, "Gym tomorrow 6pm for 2 hrs": 120,
+                     "Gym tomorrow 6pm for 3h": 180, "Gym tomorrow 6pm for 1.5 hours": 90, "Gym tomorrow 6pm": 60]
+        for (text, minutes) in cases {
+            let p = QuickAdd.parse(text, now: Date())
+            XCTAssertEqual(p.minutes, minutes, text)
+            XCTAssertEqual(p.title, "Gym", text)
+            XCTAssertEqual(cal.component(.hour, from: p.date!), 18, text)
+        }
+        XCTAssertEqual(QuickAdd.parse("Buy milk for 2 hours", now: Date()).title, "Buy milk")
+    }
+
+    func testMeetingForAnHour() {
+        let now = Date()
+        let p = QuickAdd.parse("meeting with prof tomorrow at 3 for an hour", now: now)
+        XCTAssertEqual(p.title, "meeting with prof")
+        XCTAssertTrue(p.hasTime)
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: now)!
+        XCTAssertEqual(p.date, cal.date(bySettingHour: 15, minute: 0, second: 0, of: tomorrow))
+        XCTAssertEqual(p.date!.addingTimeInterval(Double(p.minutes * 60)), cal.date(bySettingHour: 16, minute: 0, second: 0, of: tomorrow))
+    }
+
     // MARK: streaks
 
     private func day(_ offset: Int, from base: Date = Date()) -> Date {

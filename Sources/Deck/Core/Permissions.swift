@@ -2,7 +2,7 @@ import AppKit
 
 /// A short note from Deck, shown once right before macOS asks for a permission, saying why.
 enum Permission: String, CaseIterable {
-    case calendar, notifications, accessibility, location, automation, audioCapture, fullDiskAccess, loginItems, keychain, adminPassword
+    case calendar, notifications, accessibility, location, automation, audioCapture, fullDiskAccess, loginItems, keychain, adminPassword, phoneLink
 
     var title: String {
         switch self {
@@ -16,6 +16,7 @@ enum Permission: String, CaseIterable {
         case .loginItems: "One-time approval for Deck's helper"
         case .keychain: "Deck keeps one private key in your Keychain"
         case .adminPassword: "Deck needs your password to block websites"
+        case .phoneLink: "Deck would like to let your phone connect"
         }
     }
 
@@ -41,6 +42,8 @@ enum Permission: String, CaseIterable {
             "It encrypts your clipboard history, journal and private notes. If macOS asks, choose Always Allow. If you deny, those stay in memory only and nothing is lost."
         case .adminPassword:
             "Blocking websites means changing a system file, which needs your Mac password. To stop being asked, set up the helper in Focus → Block distractions."
+        case .phoneLink:
+            "So Deck on your phone can send and fetch your tasks, notes, focus and deadlines over Tailscale. Only your linked phone gets in. If macOS asks whether Deck may accept incoming connections, choose Allow."
         }
     }
 

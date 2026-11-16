@@ -1,19 +1,21 @@
 import SwiftUI
 import SwiftData
+import EventKit
 
 /// Tiles the menu bar panel and the quick panel can show. Each panel keeps its own comma-separated list of the ones turned on.
 enum PanelTile: String, CaseIterable, Identifiable {
-    case focus, next, today, download, nowPlaying, equalizer, note, clipboard, awake, tasks, weather, mac, drop
+    case quickAdd, focus, next, today, download, nowPlaying, equalizer, note, clipboard, awake, tasks, weather, mac, drop
     var id: String { rawValue }
 
     static let menuBarKey = "menuBarTiles", quickPanelKey = "quickPanelTiles"
-    static let menuBar: [PanelTile] = [.focus, .next, .today, .download, .nowPlaying, .equalizer, .note, .clipboard, .awake]
-    static let quickPanel: [PanelTile] = [.focus, .next, .today, .tasks, .note, .download, .nowPlaying, .clipboard, .awake, .weather, .mac, .drop]
+    static let menuBar: [PanelTile] = [.quickAdd, .focus, .next, .today, .download, .nowPlaying, .equalizer, .note, .clipboard, .awake]
+    static let quickPanel: [PanelTile] = [.quickAdd, .focus, .next, .today, .tasks, .note, .download, .nowPlaying, .clipboard, .awake, .weather, .mac, .drop]
     /// Everything but clipboard history, which stays private unless asked for.
     static let defaults = allCases.filter { $0 != .clipboard }.map(\.rawValue).joined(separator: ",")
 
     var name: String {
         switch self {
+        case .quickAdd: "Quick add"
         case .focus: "Focus timer"
         case .next: "Next event"
         case .today: "Classes and deadlines"
@@ -33,9 +35,10 @@ enum PanelTile: String, CaseIterable, Identifiable {
     /// Tiles added after someone customised their panels are switched on once, so they can find them.
     static func addNewTiles() {
         let d = UserDefaults.standard
-        guard !d.bool(forKey: "panelTilesAddedToday") else { return }
-        d.set(true, forKey: "panelTilesAddedToday")
-        for key in [menuBarKey, quickPanelKey] { if let list = d.string(forKey: key) { d.set(set(.today, true, in: list), forKey: key) } }
+        for (tile, flag) in [(PanelTile.today, "panelTilesAddedToday"), (.quickAdd, "panelTilesAddedQuickAdd")] where !d.bool(forKey: flag) {
+            d.set(true, forKey: flag)
+            for key in [menuBarKey, quickPanelKey] { if let list = d.string(forKey: key) { d.set(set(tile, true, in: list), forKey: key) } }
+        }
     }
 
     static func isOn(_ t: PanelTile, in list: String) -> Bool { list.split(separator: ",").contains { $0 == t.rawValue } }
@@ -52,10 +55,12 @@ struct MenuBarPanel: View {
     @ObservedObject private var awake = KeepAwake.shared
     @Query(filter: #Predicate<Activity> { !$0.read }) private var unread: [Activity]
     @AppStorage(PanelTile.menuBarKey) private var tiles = PanelTile.defaults
+    @State private var height: CGFloat = 0
 
     var body: some View {
         let on = { PanelTile.isOn($0, in: tiles) }
         VStack(spacing: 8) {
+            if on(.quickAdd) { QuickAddTile() }
             if on(.focus) || on(.next) {
                 HStack(alignment: .top, spacing: 8) {
                     if on(.focus) { FocusTile().frame(maxHeight: .infinity) }
@@ -79,10 +84,54 @@ struct MenuBarPanel: View {
         }
         .padding(8)
         .frame(width: 320)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        // If the window is ever taller than the panel for a moment, the panel stays at the top instead of re-centring.
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(PanelWindowFitter(height: height))
         .background(C.bg)
         .foregroundStyle(C.text)
         .onAppear { Clipboard.shared.start() }
         .showsNowPlaying()
+    }
+}
+
+/// The menu bar window grows with its content but never shrinks back, and each resize nudges it down the screen.
+/// This keeps the window exactly as tall as the panel with its top edge where macOS first put it, in the same
+/// pass as the resize so nothing is drawn in between.
+private struct PanelWindowFitter: NSViewRepresentable {
+    let height: CGFloat
+    func makeNSView(context: Context) -> FitView { FitView() }
+    func updateNSView(_ view: FitView, context: Context) { view.height = height; view.fit() }
+
+    final class FitView: NSView {
+        var height: CGFloat = 0
+        private var top: CGFloat?
+        private var fitting = false
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            let nc = NotificationCenter.default
+            observers.forEach(nc.removeObserver)
+            observers = []
+            guard let window else { return }
+            // Each time the panel opens, macOS places it under the menu bar: that top edge is the one to keep.
+            observers.append(nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.top = self?.window?.frame.maxY; self?.fit() }
+            })
+            observers.append(nc.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.fit() }
+            })
+        }
+
+        func fit() {
+            guard let w = window, height > 0, !fitting else { return }
+            let h = w.frameRect(forContentRect: NSRect(x: 0, y: 0, width: w.frame.width, height: height)).height
+            let f = NSRect(x: w.frame.minX, y: (top ?? w.frame.maxY) - h, width: w.frame.width, height: h)
+            guard abs(f.height - w.frame.height) > 0.5 || abs(f.minY - w.frame.minY) > 0.5 else { return }
+            fitting = true
+            w.setFrame(f, display: true, animate: false)
+            fitting = false
+        }
     }
 }
 
@@ -169,6 +218,69 @@ struct NowPlayingTile: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+/// "Lunch with Sam Friday 1pm" straight into your calendar (Outlook's when there is one), with a preview of what it'll add.
+struct QuickAddTile: View {
+    @ObservedObject private var planner = Planner.shared
+    @AppStorage("quickAddCalendar") private var calendarID = ""
+    @State private var text = ""
+    @State private var added = false
+
+    var body: some View {
+        let p = QuickAdd.parse(text, now: .now)
+        let calendar = planner.calendarAccess ? planner.quickAddCalendar(id: calendarID) : nil
+        let calendars = planner.calendarAccess ? planner.writableCalendars : []
+        Tile {
+            HStack(alignment: .top) {
+                TileLabel(text: "Quick add")
+                Spacer()
+                if calendars.count > 1 {
+                    DeckDropdown(selection: Binding(get: { calendar?.calendarIdentifier ?? "" }, set: { calendarID = $0 }),
+                                 options: calendars.map { (name($0, among: calendars), $0.calendarIdentifier) })
+                        .help("The calendar quick add puts events in")
+                }
+            }
+            TextField("Lunch with Sam Friday 1pm", text: $text)
+                .deckField()
+                .onSubmit { add(p, to: calendar) }
+                .help("Press Return to add it to your calendar")
+            // Always one line, so the panel never changes height on its own when "Added" goes away.
+            if !text.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text(preview(p, calendar: calendar)).font(F.mono(11)).foregroundStyle(p.date == nil ? C.warn : C.text2).lineLimit(1)
+            } else {
+                Text(added ? "Added" : "Return adds it to your calendar").font(F.mono(11)).foregroundStyle(added ? C.ok : C.muted).lineLimit(1)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func preview(_ p: (title: String, date: Date?, hasTime: Bool, minutes: Int), calendar: EKCalendar?) -> String {
+        guard let d = p.date else { return "Add a day or time" }
+        let day = d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        let time = p.hasTime ? clock(d) + "–" + clock(d + Double(p.minutes * 60)) : "All day"
+        return ([day, time] + (calendar.map { [Planner.isOutlook($0) ? "Outlook" : $0.title] } ?? [])).joined(separator: " · ")
+    }
+
+    /// Calendars often share a title ("Calendar"), so those get their account's name too.
+    private func name(_ c: EKCalendar, among all: [EKCalendar]) -> String {
+        all.filter { $0.title == c.title }.count > 1 ? "\(c.title) · \(c.source.title)" : c.title
+    }
+
+    private func add(_ p: (title: String, date: Date?, hasTime: Bool, minutes: Int), to calendar: EKCalendar?) {
+        guard let date = p.date, !p.title.isEmpty else { return }
+        Task {
+            if !planner.calendarAccess { await planner.requestAccess() }
+            guard planner.calendarAccess else { return }
+            // Asked just now: the calendar wasn't known when Return was pressed.
+            let cal = calendar ?? planner.quickAddCalendar(id: calendarID)
+            guard planner.addQuickEvent(p.title, start: date, minutes: p.minutes, allDay: !p.hasTime, calendar: cal) else { return }
+            text = ""
+            added = true
+            try? await Task.sleep(for: .seconds(2))
+            added = false
         }
     }
 }
