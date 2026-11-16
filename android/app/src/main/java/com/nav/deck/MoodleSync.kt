@@ -36,9 +36,14 @@ object MoodleSync {
         return problem
     }
 
-    fun disconnect(c: Context) {
+    /** Forgets the link and stops fetching; the calendar stays (the Mac's deadlines take it over when linked). */
+    fun stop(c: Context) {
         WorkManager.getInstance(c).cancelUniqueWork(WORK)
-        prefs(c).edit().clear().apply()
+        prefs(c).edit().remove("moodleLink").remove("moodleSynced").remove("moodleProblem").apply()
+    }
+
+    fun disconnect(c: Context) {
+        stop(c)
         CalendarStore(c.contentResolver).removeMoodle()
     }
 

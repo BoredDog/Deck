@@ -26,7 +26,7 @@ data class Happening(val title: String, val begin: Instant, val end: Instant, va
 class CalendarStore(private val cr: ContentResolver) {
     companion object {
         const val ACCOUNT = "Deck"
-        const val MOODLE = "Moodle"
+        const val MOODLE = "Deck deadlines"
         private const val REMIND_MINUTES = 15
         // All-day alerts count from midnight, so 6 h before is 18:00 the evening before.
         private const val ALL_DAY_REMIND = 6 * 60
@@ -113,7 +113,10 @@ class CalendarStore(private val cr: ContentResolver) {
         "${Calendars.ACCOUNT_NAME} = ? AND ${Calendars.ACCOUNT_TYPE} = ?", arrayOf(ACCOUNT, CalendarContract.ACCOUNT_TYPE_LOCAL), null,
     )?.use { if (it.moveToFirst()) it.getLong(0) else null }
 
-    private fun makeMoodleCalendar(): Long? = moodleCalendar() ?: cr.insert(asSync(Calendars.CONTENT_URI), ContentValues().apply {
+    private fun makeMoodleCalendar(): Long? = moodleCalendar()?.also { id ->
+        // Older installs called it "Moodle"; it now holds the Mac's deadlines too.
+        cr.update(ContentUris.withAppendedId(asSync(Calendars.CONTENT_URI), id), ContentValues().apply { put(Calendars.CALENDAR_DISPLAY_NAME, MOODLE) }, null, null)
+    } ?: cr.insert(asSync(Calendars.CONTENT_URI), ContentValues().apply {
         put(Calendars.ACCOUNT_NAME, ACCOUNT)
         put(Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
         put(Calendars.NAME, MOODLE)

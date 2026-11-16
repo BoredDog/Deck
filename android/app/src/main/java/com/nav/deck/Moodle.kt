@@ -137,11 +137,14 @@ object Moodle {
      * Compares the feed with what's already on the phone (UID → item).
      * New items already past are skipped; changed ones are rewritten; ones that left the feed are deleted if still ahead.
      */
-    fun plan(events: List<IcsEvent>, existing: Map<String, Item>, now: Instant, zone: ZoneId = ZoneId.systemDefault()): Plan {
+    fun plan(events: List<IcsEvent>, existing: Map<String, Item>, now: Instant, zone: ZoneId = ZoneId.systemDefault()): Plan =
+        diff(events.mapNotNull { item(it, zone) }, existing, now)
+
+    /** `plan` for items already read, such as the deadlines the Mac sends. */
+    fun diff(items: List<Item>, existing: Map<String, Item>, now: Instant): Plan {
         val seen = mutableSetOf<String>()
         val upserts = mutableListOf<Item>()
-        for (e in events) {
-            val it = item(e, zone) ?: continue
+        for (it in items) {
             if (!seen.add(it.uid)) continue
             val old = existing[it.uid]
             if (old == null) { if (it.due > now) upserts.add(it) } else if (old != it) upserts.add(it)

@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
@@ -157,5 +159,17 @@ fun ListRow(meta: String, text: String, trailing: String? = null, trailingColor:
         Txt(meta, F.mono(13), Modifier.widthIn(min = 64.dp), maxLines = 1)
         Txt(text, F.body, Modifier.weight(1f), maxLines = 2)
         if (trailing != null) Txt(trailing, F.mono(13, trailingColor), maxLines = 1)
+    }
+}
+
+/** A list line with a tick circle in front; tapping the circle runs `onTick`. */
+@Composable
+fun CheckRow(text: String, meta: String?, onTick: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.size(32.dp, 44.dp).clickable(role = Role.Checkbox, onClickLabel = "Done", onClick = onTick), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.size(20.dp).border(1.5.dp, C.soft, CircleShape))
+        }
+        Txt(text, F.body, Modifier.weight(1f), maxLines = 2)
+        if (meta != null) Txt(meta, F.mono(13), maxLines = 1)
     }
 }
