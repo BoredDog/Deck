@@ -6,3 +6,7 @@ Deck.xcodeproj/
 Config/*-Info.plist
 dist/
 CONTEXT.md
+android/.gradle/
+android/**/build/
+android/local.properties
+android/.kotlin/
