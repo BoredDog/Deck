@@ -79,6 +79,20 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
       <key>NSRequiredContext</key><dict/>
       <key>NSSendFileTypes</key><array><string>public.item</string></array>
     </dict>
+    <dict>
+      <key>NSMenuItem</key><dict><key>default</key><string>Send to Phone</string></dict>
+      <key>NSMessage</key><string>sendToPhone</string>
+      <key>NSPortName</key><string>Deck</string>
+      <key>NSRequiredContext</key><dict/>
+      <key>NSSendFileTypes</key><array><string>public.data</string></array>
+    </dict>
+    <dict>
+      <key>NSMenuItem</key><dict><key>default</key><string>Back up to Home Server</string></dict>
+      <key>NSMessage</key><string>backUpFiles</string>
+      <key>NSPortName</key><string>Deck</string>
+      <key>NSRequiredContext</key><dict/>
+      <key>NSSendFileTypes</key><array><string>public.data</string></array>
+    </dict>
   </array>
 </dict>
 </plist>

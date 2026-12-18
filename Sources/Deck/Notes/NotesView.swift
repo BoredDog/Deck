@@ -96,7 +96,11 @@ enum NoteFiles {
     }
 }
 
-extension Notification.Name { static let notesChanged = Notification.Name("DeckNotesChanged") }
+extension Notification.Name {
+    static let notesChanged = Notification.Name("DeckNotesChanged")
+    /// Edited in the Notes screen: only the phone link listens (the Notes screen itself already has the change).
+    static let notesEdited = Notification.Name("DeckNotesEdited")
+}
 
 struct NotesView: View {
     @State private var notes: [NoteFiles.Note] = []
@@ -105,6 +109,7 @@ struct NotesView: View {
     @State private var name = ""
     @State private var search = ""
     @State private var saveTask: Task<Void, Never>?
+    @State private var typed = false   // typing not saved yet
     @State private var locked = false   // a private note that can't be unlocked right now: shown read-only, never saved
     @AppStorage("notesPreview") private var preview = false
     @Environment(\.accent) private var accent
@@ -132,9 +137,13 @@ struct NotesView: View {
         .onAppear { reload(); if selected == nil { open(notes.first?.url) } }
         .onDisappear { saveNow() }
         .onReceive(NotificationCenter.default.publisher(for: .notesChanged)) { _ in
-            saveNow()
+            // Only unsaved typing is saved first: otherwise the file may hold a newer change (from the phone) to show.
+            if typed { saveNow() }
             reload()
-            if selected == NoteFiles.inboxURL, let body = NoteFiles.read(NoteFiles.inboxURL) { text = body }
+            if let url = selected, !locked {
+                if !FileManager.default.fileExists(atPath: url.path) { open(notes.first?.url) }
+                else if let body = NoteFiles.read(url), body != text { text = body }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in saveNow() }
     }
@@ -220,11 +229,13 @@ struct NotesView: View {
 
     private func newNote() {
         let url = NoteFiles.create()
+        NotificationCenter.default.post(name: .notesEdited, object: nil)
         reload()
         open(url)
     }
 
     private func scheduleSave() {
+        typed = true
         saveTask?.cancel()
         saveTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(600))
@@ -234,9 +245,11 @@ struct NotesView: View {
 
     private func saveNow() {
         saveTask?.cancel()
+        typed = false
         guard !locked, let url = selected, FileManager.default.fileExists(atPath: url.path),
               let saved = NoteFiles.read(url), saved != text else { return }
         try? NoteFiles.write(text, to: url)
+        NotificationCenter.default.post(name: .notesEdited, object: nil)
         if let i = notes.firstIndex(where: { $0.url == url }) {
             notes[i].modified = .now
             if !notes[i].isPrivate { notes[i].text = text }
@@ -249,6 +262,7 @@ struct NotesView: View {
         selected = NoteFiles.rename(url, to: name)
         name = selected?.deletingPathExtension().lastPathComponent ?? name
         reload()
+        NotificationCenter.default.post(name: .notesEdited, object: nil)
     }
 
     private func setPrivate(_ on: Bool) {
@@ -256,5 +270,6 @@ struct NotesView: View {
         saveNow()
         if let new = try? NoteFiles.setPrivate(on, url) { selected = new }
         reload()
+        NotificationCenter.default.post(name: .notesEdited, object: nil)
     }
 }

@@ -75,6 +75,7 @@ struct MenuBarPanel: View {
             if on(.note) { QuickNoteTile() }
             if on(.clipboard) { ClipboardTile() }
             if on(.awake) { Tile { KeepAwakeControls() }.fixedSize(horizontal: false, vertical: true) }
+            PhoneRow()
             HStack {
                 Text(unread.isEmpty ? "All caught up" : "\(unread.count) unread").font(F.mono(11)).foregroundStyle(C.text2)
                 Spacer()
@@ -228,9 +229,11 @@ struct QuickAddTile: View {
     @AppStorage("quickAddCalendar") private var calendarID = ""
     @State private var text = ""
     @State private var added = false
+    @State private var polished: (text: String, parsed: QuickAdd.Parsed)?
 
     var body: some View {
-        let p = QuickAdd.parse(text, now: .now)
+        // The on-device model's cleaner title once it arrives; the rules' reading until then (and if Return comes first).
+        let p = polished.flatMap { $0.text == text ? $0.parsed : nil } ?? QuickAdd.parse(text, now: .now)
         let calendar = planner.calendarAccess ? planner.quickAddCalendar(id: calendarID) : nil
         let calendars = planner.calendarAccess ? planner.writableCalendars : []
         Tile {
@@ -245,11 +248,21 @@ struct QuickAddTile: View {
             }
             TextField("Lunch with Sam Friday 1pm", text: $text)
                 .deckField()
-                .onSubmit { add(p, to: calendar) }
+                .onSubmit { add(p, to: calendar, reminder: QuickAdd.isReminder(text)) }
                 .help("Press Return to add it to your calendar")
+                .task(id: text) {
+                    let typed = text
+                    guard !typed.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+                    try? await Task.sleep(for: .milliseconds(400))   // wait for a pause in typing
+                    guard !Task.isCancelled else { return }
+                    let p = await QuickAdd.polished(typed, now: .now)
+                    if !Task.isCancelled, typed == text { polished = (typed, p) }
+                }
             // Always one line, so the panel never changes height on its own when "Added" goes away.
             if !text.trimmingCharacters(in: .whitespaces).isEmpty {
-                Text(preview(p, calendar: calendar)).font(F.mono(11)).foregroundStyle(p.date == nil ? C.warn : C.text2).lineLimit(1)
+                let reminder = QuickAdd.isReminder(text)
+                Text(reminder ? reminderPreview(p) : preview(p, calendar: calendar)).font(F.mono(11))
+                    .foregroundStyle(p.date == nil && !reminder ? C.warn : C.text2).lineLimit(1)
             } else {
                 Text(added ? "Added" : "Return adds it to your calendar").font(F.mono(11)).foregroundStyle(added ? C.ok : C.muted).lineLimit(1)
             }
@@ -257,11 +270,16 @@ struct QuickAddTile: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func preview(_ p: (title: String, date: Date?, hasTime: Bool, minutes: Int), calendar: EKCalendar?) -> String {
+    private func preview(_ p: QuickAdd.Parsed, calendar: EKCalendar?) -> String {
         guard let d = p.date else { return "Add a day or time" }
         let day = d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
         let time = p.hasTime ? clock(d) + "–" + clock(d + Double(p.minutes * 60)) : "All day"
-        return ([day, time] + (calendar.map { [Planner.isOutlook($0) ? "Outlook" : $0.title] } ?? [])).joined(separator: " · ")
+        return ([p.title, day, time] + (calendar.map { [Planner.isOutlook($0) ? "Outlook" : $0.title] } ?? [])).joined(separator: " · ")
+    }
+
+    private func reminderPreview(_ p: QuickAdd.Parsed) -> String {
+        let due = p.date.map { d in d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) + (p.hasTime ? " " + clock(d) : "") }
+        return ([p.title, "Reminder"] + (due.map { [$0] } ?? [])).joined(separator: " · ")
     }
 
     /// Calendars often share a title ("Calendar"), so those get their account's name too.
@@ -269,14 +287,21 @@ struct QuickAddTile: View {
         all.filter { $0.title == c.title }.count > 1 ? "\(c.title) · \(c.source.title)" : c.title
     }
 
-    private func add(_ p: (title: String, date: Date?, hasTime: Bool, minutes: Int), to calendar: EKCalendar?) {
-        guard let date = p.date, !p.title.isEmpty else { return }
+    /// "remind me to …" becomes an Apple Reminder (a day is optional); anything else an event.
+    private func add(_ p: QuickAdd.Parsed, to calendar: EKCalendar?, reminder: Bool) {
+        guard !p.title.isEmpty, reminder || p.date != nil else { return }
         Task {
-            if !planner.calendarAccess { await planner.requestAccess() }
-            guard planner.calendarAccess else { return }
-            // Asked just now: the calendar wasn't known when Return was pressed.
-            let cal = calendar ?? planner.quickAddCalendar(id: calendarID)
-            guard planner.addQuickEvent(p.title, start: date, minutes: p.minutes, allDay: !p.hasTime, calendar: cal) else { return }
+            if reminder {
+                if !planner.reminderAccess { await planner.requestAccess() }
+                guard planner.reminderAccess else { return }
+                planner.addTask(p.title, due: p.date, hasTime: p.hasTime)
+            } else if let date = p.date {
+                if !planner.calendarAccess { await planner.requestAccess() }
+                guard planner.calendarAccess else { return }
+                // Asked just now: the calendar wasn't known when Return was pressed.
+                let cal = calendar ?? planner.quickAddCalendar(id: calendarID)
+                guard planner.addQuickEvent(p.title, start: date, minutes: p.minutes, allDay: !p.hasTime, calendar: cal) else { return }
+            }
             text = ""
             added = true
             try? await Task.sleep(for: .seconds(2))

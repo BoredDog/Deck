@@ -94,7 +94,6 @@ struct CommandBarView: View {
     @AppStorage("place") private var place = Place.home
     @AppStorage("filesTool") private var tool = FileTool.convert
     @AppStorage("macTab") private var macTab = MacView.Tab.monitor
-    @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accent) private var accent
 
@@ -114,7 +113,7 @@ struct CommandBarView: View {
     }
 
     private var commands: [Command] {
-        let go = Place.allCases.map { p in Command(id: "go.\(p.rawValue)", title: p.rawValue, icon: p.icon, hint: "Go to") { place = p } }
+        let go = Place.main.map { p in Command(id: "go.\(p.rawValue)", title: p.rawValue, icon: p.icon, hint: "Go to") { place = p } }
         let focusMinutes = UserDefaults.standard.integer(forKey: FocusKey.minutes)
         return go + [
             Command(id: "focus", title: "Start focus", icon: "timer") {
@@ -134,7 +133,7 @@ struct CommandBarView: View {
             },
             Command(id: "screen", title: "Screen time", icon: "hourglass") { macTab = .screen; place = .mac },
             Command(id: "clipboard", title: "Clipboard", icon: "doc.on.clipboard") { openWindow(id: "clipboard") },
-            Command(id: "settings", title: "Open Settings", icon: "gearshape") { openSettings() },
+            Command(id: "settings", title: "Open Settings", icon: "gearshape") { MainWindow.show(.settings) },
         ]
     }
 

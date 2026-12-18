@@ -1,66 +1,59 @@
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 
-/// The Tailscale app's command line, used only to read this Mac's address and to turn Tailscale on.
-enum Tailscale {
-    static let app = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-    static var installed: Bool { FileManager.default.isExecutableFile(atPath: app) }
-
-    /// This Mac's Tailscale IPv4, or nil when Tailscale is stopped or doesn't answer.
-    static func ip() async -> String? {
-        await run(["ip", "-4"], seconds: 5)?.split(whereSeparator: \.isNewline).map(String.init).first { $0.hasPrefix("100.") }
-    }
-
-    static func up() async { _ = await run(["up"], seconds: 20) }
-
-    private static func run(_ args: [String], seconds: Double) async -> String? {
-        let job = Task { try await Engine.run(app, args, offline: false) }
-        let timeout = Task { try await Task.sleep(for: .seconds(seconds)); job.cancel() }
-        defer { timeout.cancel() }
-        return try? await job.value
-    }
-}
-
-/// Settings → Phone: link a phone with a QR code, or see when it last synced and unlink it.
+/// Settings → Phone: set the mailbox server once, then link a phone with a QR code, or see when it was last heard from and unlink it.
 struct PhoneSettings: View {
-    private enum Problem { case notInstalled, stopped, keychain }
-    @ObservedObject private var server = LinkServer.shared
-    @State private var code: String?
-    @State private var problem: Problem?
-    @State private var busy = false
+    @ObservedObject private var client = MailboxClient.shared
+    @State private var serverText = ""
+    @State private var editing = false
+    @State private var testing = false
+    @State private var result: (ok: Bool, text: String)?
+    @State private var keychainFailed = false
 
     var body: some View {
         Tile {
-            if server.linked {
-                HStack {
-                    TimelineView(.everyMinute) { ctx in
-                        Text("● Linked · " + (server.lastSync.map { "last sync " + Moodle.ago($0, now: ctx.date) } ?? "not synced yet"))
-                            .font(F.mono(12)).foregroundStyle(server.lastSync == nil ? C.text2 : C.ok)
+            if let server = client.server, !editing {
+                HStack(spacing: 8) {
+                    Dot(color: C.ok).accessibilityLabel("Server set")
+                    Text("Mailbox · " + (server.base.host() ?? "")).font(F.label).foregroundStyle(C.text2).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if !client.linked {
+                        Button("Change") { (editing, result) = (true, nil) }.buttonStyle(.plain).font(F.label).foregroundStyle(C.text2).fixedSize()
                     }
-                    Spacer()
-                    Button("Unlink") { server.unlink(); code = nil }.buttonStyle(.pill).help("Forget this phone; it can't sync until you link again")
                 }
             } else {
-                Text("Use Deck on your phone with your Mac's tasks, notes, focus and deadlines. Both need Tailscale.")
-                    .font(F.body).foregroundStyle(C.text2).fixedSize(horizontal: false, vertical: true)
-                Button("Link a phone") { Task { await link() } }.buttonStyle(.primary).disabled(busy)
-            }
-            switch problem {
-            case .notInstalled:
-                Text("Tailscale isn't on this Mac. Get it free from tailscale.com/download or the App Store, then sign in.")
-                    .font(F.label).foregroundStyle(C.warn).fixedSize(horizontal: false, vertical: true)
-            case .stopped:
-                HStack {
-                    Text("Tailscale is off.").font(F.label).foregroundStyle(C.warn)
-                    Spacer()
-                    Button("Turn on Tailscale") { Task { busy = true; await Tailscale.up(); busy = false; await link() } }
-                        .buttonStyle(.pill).disabled(busy)
+                Text("Your phone and Mac talk through the mailbox on your home server. Paste the server link from its setup; it starts with deck-server://")
+                    .font(F.label).foregroundStyle(C.text2).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    TextField("deck-server://homeserver.….ts.net/deck?t=…", text: $serverText).deckField().onSubmit(test)
+                    Button(testing ? "Testing…" : "Test", action: test).buttonStyle(.pill)
+                        .disabled(testing || serverText.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if editing { Button("Cancel") { (editing, result) = (false, nil) }.buttonStyle(.pill) }
                 }
-            case .keychain:
-                Text("Deck couldn't save the link key in your Keychain.").font(F.label).foregroundStyle(C.warn)
-            case nil: EmptyView()
             }
-            if let code, server.linked {
+            if let result { Text(result.text).font(F.label).foregroundStyle(result.ok ? C.ok : C.warn).fixedSize(horizontal: false, vertical: true) }
+
+            if client.linked {
+                HStack {
+                    TimelineView(.everyMinute) { ctx in
+                        Text(client.lastSync.map { "● Linked · phone seen " + Moodle.ago($0, now: ctx.date) } ?? "Waiting for your phone — scan the code")
+                            .font(F.mono(12)).foregroundStyle(client.lastSync != nil && client.problem == nil ? C.ok : C.text2)
+                    }
+                    Spacer()
+                    Button("Unlink") { client.unlink() }.buttonStyle(.pill).help("Forget this phone; it can't sync until you link again")
+                }
+                if let problem = client.problem { Text(problem).font(F.label).foregroundStyle(C.warn) }
+            } else {
+                Text("Use Deck on your phone with your Mac's tasks, notes, focus and deadlines. Everything is encrypted on your devices; the server only sees scrambled bytes.")
+                    .font(F.body).foregroundStyle(C.text2).fixedSize(horizontal: false, vertical: true)
+                Button("Link a phone") { Task { await link() } }.buttonStyle(.primary).disabled(client.server == nil || editing)
+            }
+            if keychainFailed {
+                Text("Deck couldn't save the link key in your Keychain.").font(F.label).foregroundStyle(C.warn)
+            }
+            // Until the phone first makes contact; the key never leaves the Keychain otherwise.
+            if client.linked, client.lastSync == nil, let server = client.server, let key = LinkKey.load() {
+                let code = Link.url(server: server, key: key, name: Link.macName)
                 HStack(alignment: .top, spacing: 16) {
                     if let qr = Self.qr(code) {
                         Image(decorative: qr, scale: 1).interpolation(.none).resizable()
@@ -76,19 +69,21 @@ struct PhoneSettings: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        // The phone made contact, so the code has done its job.
-        .onChange(of: server.lastSync) { code = nil }
+    }
+
+    private func test() {
+        Task {
+            testing = true
+            result = await client.setServer(serverText)
+            testing = false
+            if result?.ok == true { (serverText, editing) = ("", false) }
+        }
     }
 
     private func link() async {
-        busy = true
-        defer { busy = false }
-        guard Tailscale.installed else { problem = .notInstalled; return }
-        guard let ip = await Tailscale.ip() else { problem = .stopped; return }
-        problem = nil
-        guard await Permission.explain(.phoneLink) else { return }
-        guard let key = server.link() else { problem = .keychain; return }
-        code = Link.url(host: ip, key: key, name: Link.macName)
+        guard client.server != nil, await Permission.explain(.phoneLink) else { return }
+        keychainFailed = client.link() == nil
+        result = nil
     }
 
     /// Marked concealed so clipboard history skips it: the link holds the key.

@@ -13,7 +13,6 @@ struct SettingsView: View {
     @AppStorage("clipboardOn") private var clipboardOn = true
 
     var body: some View {
-        ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 ScreenHeader(title: "Settings", subtitle: "Everything stays on this Mac.")
 
@@ -123,10 +122,7 @@ struct SettingsView: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(20)
-        }
-        .frame(width: 560, height: 640)
-        .background(C.bg)
+        .frame(maxWidth: 640, alignment: .leading)
         .confirmationDialog("Erase all Deck data?", isPresented: $confirmErase) {
             Button("Erase", role: .destructive) { erase() }
         } message: {

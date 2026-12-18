@@ -10,3 +10,6 @@ android/.gradle/
 android/**/build/
 android/local.properties
 android/.kotlin/
+
+__pycache__/
+*.pyc

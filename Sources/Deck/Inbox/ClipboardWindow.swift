@@ -4,7 +4,6 @@ import SwiftUI
 struct ClipboardWindow: View {
     @ObservedObject private var clipboard = Clipboard.shared
     @State private var copied: UUID?
-    @Environment(\.openSettings) private var openSettings
 
     private var pictures: [Clipboard.Item] { clipboard.items.filter { $0.image != nil } }
     private var texts: [Clipboard.Item] { clipboard.items.filter { $0.image == nil } }
@@ -21,7 +20,7 @@ struct ClipboardWindow: View {
                         if clipboard.on {
                             EmptyState(text: "Nothing copied lately. Copy some text or a picture and it shows up here.")
                         } else {
-                            EmptyState(text: "Clipboard history is off.", action: "Open Settings") { openSettings() }
+                            EmptyState(text: "Clipboard history is off.", action: "Open Settings") { MainWindow.show(.settings) }
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)

@@ -1,105 +1,93 @@
 import Foundation
 import CryptoKit
-import Network
 import Security
 import SwiftData
 
-/// The Mac side of the phone link (docs/sync.md): pairing link, request checks, ops and the snapshot sent back.
+/// The Mac side of the phone link (docs/sync.md): pairing link, sealed messages, ops and the snapshot sent back.
 enum Link {
-    static let port: UInt16 = 7419
-    static let maxBody = 1 << 20
     static let seenKey = "linkAppliedOps"
     static let macName = Host.current().localizedName ?? "Mac"
 
     // MARK: pairing
 
-    /// `deck://link?h=…&p=7419&k=…&n=…`, the text in the QR code.
-    static func url(host: String, key: Data, name: String) -> String {
-        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        let n = name.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
-        return "deck://link?h=\(host)&p=\(port)&k=\(base64url(key))&n=\(n)"
+    /// `deck://link?u=…&t=…&k=…&n=…`, the text in the QR code.
+    static func url(server: Server, key: Data, name: String) -> String {
+        func esc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "" }
+        return "deck://link?u=\(esc(server.base.absoluteString))&t=\(esc(server.token))&k=\(base64url(key))&n=\(esc(name))"
     }
+
+    private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
     static func base64url(_ d: Data) -> String {
         d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
             .trimmingCharacters(in: CharacterSet(charactersIn: "="))
     }
 
-    // MARK: request checks
+    /// The mailbox server: its base URL and the token that lets us use it.
+    struct Server: Equatable { var base: URL, token: String }
 
-    /// Lowercase hex of HMAC-SHA256(key, "<time>\n<body>").
-    static func signature(key: Data, time: String, body: Data) -> String {
-        HMAC<SHA256>.authenticationCode(for: Data("\(time)\n".utf8) + body, using: SymmetricKey(data: key))
+    /// `deck-server://<host>/<path>?t=<token>` → `https://<host>/<path>`. Only Tailscale Funnel hosts (`*.ts.net`).
+    static func server(_ text: String) -> Server? {
+        guard let c = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)), c.scheme == "deck-server",
+              c.user == nil, c.password == nil, let host = c.host?.lowercased(), host.count > 7, host.hasSuffix(".ts.net"),
+              let t = c.queryItems?.first(where: { $0.name == "t" })?.value, !t.isEmpty,
+              t.unicodeScalars.allSatisfy({ unreserved.contains($0) || $0 == "=" }) else { return nil }
+        var u = URLComponents()
+        u.scheme = "https"
+        u.host = host
+        u.port = c.port
+        u.path = c.path.hasSuffix("/") ? String(c.path.dropLast()) : c.path
+        return u.url.map { Server(base: $0, token: t) }
+    }
+
+    // MARK: messages
+
+    /// Names the mailbox: lowercase hex of the first 16 bytes of HMAC-SHA256(K, "deck/box/v1").
+    static func box(_ key: Data) -> String {
+        HMAC<SHA256>.authenticationCode(for: Data("deck/box/v1".utf8), using: SymmetricKey(data: key)).prefix(16)
             .map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Signed with the key and sent within 5 minutes of this Mac's clock. CryptoKit compares in constant time.
-    static func verify(key: Data, time: String, sig: String, body: Data, now: Date) -> Bool {
-        guard let t = Double(time), abs(now.timeIntervalSince1970 - t) <= 300, let mac = hex(sig) else { return false }
-        return HMAC<SHA256>.isValidAuthenticationCode(mac, authenticating: Data("\(time)\n".utf8) + body, using: SymmetricKey(data: key))
+    /// The AES-256-GCM key: HMAC-SHA256(K, "deck/enc/v1").
+    static func enc(_ key: Data) -> SymmetricKey {
+        SymmetricKey(data: Data(HMAC<SHA256>.authenticationCode(for: Data("deck/enc/v1".utf8), using: SymmetricKey(data: key))))
     }
 
-    private static func hex(_ s: String) -> Data? {
-        guard s.count == 64 else { return nil }
-        var out = Data()
-        var i = s.startIndex
-        while i < s.endIndex {
-            let j = s.index(i, offsetBy: 2)
-            guard let b = UInt8(s[i..<j], radix: 16) else { return nil }
-            out.append(b)
-            i = j
+    /// The queue name goes into the AAD, so a message can't be replayed into another box or queue.
+    private static func aad(_ key: Data, _ to: String) -> Data { Data("deck/v1/\(box(key))/\(to)".utf8) }
+
+    /// nonce || ciphertext || tag.
+    static func seal(_ plain: Data, key: Data, to: String, nonce: AES.GCM.Nonce = AES.GCM.Nonce()) throws -> Data {
+        guard let blob = try AES.GCM.seal(plain, using: enc(key), nonce: nonce, authenticating: aad(key, to)).combined else {
+            throw CryptoKitError.incorrectParameterSize
         }
-        return out
+        return blob
     }
 
-    /// Tailscale addresses only: 100.64.0.0/10 and fd7a:115c:a1e0::/48.
-    static func isTailscale(_ host: NWEndpoint.Host) -> Bool {
-        switch host {
-        case .ipv4(let a): return isTailscale(v4: a.rawValue)
-        case .ipv6(let a):
-            if let v4 = a.asIPv4 { return isTailscale(v4: v4.rawValue) }
-            return a.rawValue.prefix(6) == Data([0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0])
-        default: return false
-        }
+    /// Nil for a blob that doesn't open: wrong key, tampered or meant for another queue.
+    static func open(_ blob: Data, key: Data, to: String) -> Data? {
+        guard let sealed = try? AES.GCM.SealedBox(combined: blob) else { return nil }
+        return try? AES.GCM.open(sealed, using: enc(key), authenticating: aad(key, to))
     }
 
-    private static func isTailscale(v4 b: Data) -> Bool { b.count == 4 && b[b.startIndex] == 100 && b[b.startIndex + 1] & 0xC0 == 64 }
+    /// A message from the phone. `ops` is set for type `ops`.
+    struct Message: Decodable { let id: String, at: Double, type: String, ops: [Incoming]? }
 
-    // MARK: HTTP
-
-    struct Request: Equatable { var method: String, path: String, headers: [String: String], body: Data }
-    enum Parse: Equatable { case incomplete, failed(Int), request(Request) }
-
-    /// Reads one HTTP/1.1 request from the bytes received so far. Header names are lowercased.
-    static func parse(_ data: Data) -> Parse {
-        guard let end = data.firstRange(of: Data("\r\n\r\n".utf8)) else { return data.count > 16_384 ? .failed(431) : .incomplete }
-        let lines = String(decoding: data[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
-        let first = lines[0].split(separator: " ")
-        guard first.count == 3 else { return .failed(400) }
-        var headers: [String: String] = [:]
-        for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        }
-        guard let length = Int(headers["content-length"] ?? "0"), length >= 0 else { return .failed(400) }
-        guard length <= maxBody else { return .failed(413) }
-        guard data.count - end.upperBound >= length else { return .incomplete }
-        let start = end.upperBound
-        return .request(Request(method: String(first[0]), path: String(first[1]), headers: headers, body: Data(data[start..<start + length])))
+    /// A message from this Mac, ready to seal.
+    static func message(_ type: String, _ fields: [String: Any] = [:], now: Date = .now) -> Data {
+        let m = fields.merging(["v": 1, "id": UUID().uuidString.lowercased(), "at": ms(now), "from": "mac", "type": type]) { $1 }
+        return (try? JSONSerialization.data(withJSONObject: m)) ?? Data("{}".utf8)
     }
 
-    /// The error status for a request that isn't a correctly signed sync, or nil.
-    static func reject(_ r: Request, key: Data, now: Date) -> Int? {
-        guard r.method == "POST", r.path == "/v1/sync" else { return 404 }
-        guard verify(key: key, time: r.headers["x-deck-time"] ?? "", sig: r.headers["x-deck-sig"] ?? "", body: r.body, now: now) else { return 401 }
-        return nil
+    /// True for a message not seen before (the last 2000 ids are remembered) and at most 14 days old.
+    static func accept(_ m: Message, seen: inout [String], now: Date) -> Bool {
+        guard !seen.contains(m.id), Double(ms(now)) - m.at <= 14 * 86_400_000 else { return false }
+        seen.append(m.id)
+        if seen.count > 2000 { seen.removeFirst(seen.count - 2000) }
+        return true
     }
 
-    static func response(_ status: Int, _ body: Data = Data()) -> Data {
-        let reason = [200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 413: "Payload Too Large", 431: "Request Header Fields Too Large"][status] ?? "Error"
-        let head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-        return Data(head.utf8) + body
-    }
+    static func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
 
     // MARK: ops
 
@@ -111,21 +99,34 @@ enum Link {
         case deadlineProgress(key: String, progress: String)
         case focusStart(Int)
         case focusStop
-    }
+        case mediaToggle, mediaNext, mediaPrevious
+        case mediaVolume(Int)
+        case noteSave(id: String?, local: String?, title: String, body: String, base: Int64)
+        case noteDelete(id: String?, local: String?, base: Int64)
 
-    struct Body: Decodable { let ops: [Incoming] }
+        /// Focus and media ops act on the Mac right now, so they go stale fast.
+        var isFocus: Bool {
+            switch self {
+            case .focusStart, .focusStop, .mediaToggle, .mediaNext, .mediaPrevious, .mediaVolume: true
+            default: false
+            }
+        }
+    }
 
     /// One op as sent. `op` is nil when the type is unknown or a field is missing or wrong, so it's skipped.
     struct Incoming: Decodable {
         let id: String?
+        let at: Double?
         let op: Op?
-        private enum K: String, CodingKey { case id, type, text, title, due, hasTime, taskId, course, kind, key, progress, minutes }
+        private enum K: String, CodingKey { case id, at, type, text, title, due, hasTime, taskId, course, kind, key, progress, minutes, value, noteId, local, body, base }
 
         init(from decoder: Decoder) throws {
             let c = try? decoder.container(keyedBy: K.self)
             func s(_ k: K) -> String? { try? c?.decodeIfPresent(String.self, forKey: k) }
             let due = (try? c?.decodeIfPresent(Double.self, forKey: .due)).map { Date(timeIntervalSince1970: $0 / 1000) }
+            let base = Int64((try? c?.decodeIfPresent(Double.self, forKey: .base)) ?? 0)
             id = s(.id)
+            at = try? c?.decodeIfPresent(Double.self, forKey: .at)
             switch s(.type) {
             case "note": op = s(.text).map { .note($0) }
             case "task.add":
@@ -140,19 +141,29 @@ enum Link {
             case "focus.start":
                 op = (try? c?.decodeIfPresent(Int.self, forKey: .minutes)).flatMap { $0 > 0 ? .focusStart($0) : nil }
             case "focus.stop": op = .focusStop
+            case "media.toggle": op = .mediaToggle
+            case "media.next": op = .mediaNext
+            case "media.previous": op = .mediaPrevious
+            case "media.volume": op = (try? c?.decodeIfPresent(Int.self, forKey: .value)).map { .mediaVolume(min(max($0, 0), 100)) }
+            case "note.save":
+                guard let body = s(.body) else { op = nil; return }
+                op = .noteSave(id: s(.noteId), local: s(.local), title: s(.title) ?? "", body: body, base: base)
+            case "note.delete": op = .noteDelete(id: s(.noteId), local: s(.local), base: base)
             default: op = nil
             }
         }
     }
 
     /// The ops to run now: understood and not applied before. Every id is remembered (the last 1000),
-    /// so an op the phone resends after a lost reply is skipped.
-    static func fresh(_ ops: [Incoming], seen: inout [String]) -> [Op] {
+    /// so an op the phone resends after a lost reply is skipped. A focus start or stop over a minute old
+    /// (or without `at`) is skipped too, and so is a media op: it would surprise you now, and the phone shows the real timer after the next snapshot.
+    static func fresh(_ ops: [Incoming], seen: inout [String], now: Date = .now) -> [Op] {
         var out: [Op] = []
         for o in ops {
             guard let id = o.id, !seen.contains(id) else { continue }
             seen.append(id)
-            if let op = o.op { out.append(op) }
+            guard let op = o.op, !op.isFocus || Double(ms(now)) - (o.at ?? 0) <= 60_000 else { continue }
+            out.append(op)
         }
         if seen.count > 1000 { seen.removeFirst(seen.count - 1000) }
         return out
@@ -180,6 +191,12 @@ enum Link {
             try? Store.context.save()
         case .focusStart(let minutes): FocusTimer.shared.start(minutes: minutes)
         case .focusStop: FocusTimer.shared.stop()
+        case .mediaToggle: NowPlaying.shared.playPause()
+        case .mediaNext: NowPlaying.shared.next()
+        case .mediaPrevious: NowPlaying.shared.previous()
+        case .mediaVolume(let v): SystemVolume.set(v)
+        case .noteSave(let id, let local, let title, let body, let base): PhoneNotes.save(id: id, local: local, title: title, body: body, base: base)
+        case .noteDelete(let id, let local, let base): PhoneNotes.delete(id: id, local: local, base: base)
         }
     }
 
@@ -189,11 +206,12 @@ enum Link {
 
     /// The reply: this Mac's state after the ops ran, as docs/sync.md lays it out.
     static func snapshot(now: Date, mac: String, tasks: [PlanTask], deadlines: [Deadline], inbox: String,
-                         focus: FocusState, sessions: [(start: Date, minutes: Int)], cal: Calendar = .current) -> [String: Any] {
-        func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
+                         focus: FocusState, sessions: [(start: Date, minutes: Int)], media: Any = NSNull(),
+                         cal: Calendar = .current) -> [String: Any] {
         let weekEnd = cal.date(byAdding: .day, value: 8, to: cal.startOfDay(for: now))!
         let dated = tasks.filter { $0.due.map { $0 < weekEnd } ?? false }.sorted { $0.due! < $1.due! }
-        let shownTasks = (dated + tasks.filter { $0.due == nil }).prefix(50).map { t -> [String: Any] in
+        let later = tasks.filter { $0.due.map { $0 >= weekEnd } ?? false }.sorted { $0.due! < $1.due! }
+        let shownTasks = (dated + tasks.filter { $0.due == nil } + later).prefix(100).map { t -> [String: Any] in
             ["id": t.id, "title": t.title, "due": t.due.map { ms($0) as Any } ?? NSNull(), "hasTime": t.hasTime]
         }
         let shownDeadlines = deadlines.filter { $0.due >= now - 7 * 86_400 && $0.due <= now + 60 * 86_400 }.sorted { $0.due < $1.due }.map { d -> [String: Any] in
@@ -208,18 +226,28 @@ enum Link {
             "focus": ["running": focus.running, "paused": focus.paused, "phase": focus.rest ? "rest" : "focus",
                       "endsAt": ticking ? ms(now + Double(focus.remaining)) : NSNull(), "remaining": focus.remaining,
                       "todayMinutes": today, "streak": Days.streak(sessions.map(\.start), today: now, cal: cal)] as [String: Any],
+            "media": media,
         ]
     }
 
-    @MainActor static func snapshot() async -> Data {
+    @MainActor static func snapshot() async -> [String: Any] {
         let tasks = await Planner.shared.openTasks()
         let t = FocusTimer.shared
         let sessions = ((try? Store.context.fetch(FetchDescriptor<FocusSession>())) ?? []).map { (start: $0.start, minutes: $0.minutes) }
-        let snap = snapshot(now: .now, mac: macName, tasks: tasks, deadlines: (try? Store.context.fetch(FetchDescriptor<Deadline>())) ?? [],
+        return snapshot(now: .now, mac: macName, tasks: tasks, deadlines: (try? Store.context.fetch(FetchDescriptor<Deadline>())) ?? [],
                             inbox: NoteFiles.read(NoteFiles.inboxURL) ?? "",
                             focus: FocusState(running: t.running, paused: t.paused, rest: t.phase == .rest, remaining: t.remaining),
-                            sessions: sessions)
-        return (try? JSONSerialization.data(withJSONObject: snap)) ?? Data("{}".utf8)
+                            sessions: sessions, media: NowPlaying.live.value.map { media($0, volume: SystemVolume.get()) } ?? NSNull())
+    }
+
+    /// The snapshot's `media`: what's playing and the output volume, or null when nothing is.
+    static func media(title: String?, artist: String?, app: String?, playing: Bool, volume: Int?) -> Any {
+        guard let title else { return NSNull() }
+        return ["title": title, "artist": artist ?? "", "app": app ?? "", "playing": playing, "volume": volume ?? 0] as [String: Any]
+    }
+
+    @MainActor static func media(_ np: NowPlaying, volume: Int?) -> Any {
+        media(title: np.title, artist: np.artist, app: np.app, playing: np.isPlaying, volume: volume)
     }
 }
 
@@ -245,4 +273,26 @@ enum LinkKey {
     }
 
     static func delete() { SecItemDelete(item as CFDictionary) }
+}
+
+/// The mailbox server link (base URL and token), only in the Keychain.
+enum MailboxServer {
+    private static let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                              kSecAttrService as String: "com.nav.deck.link", kSecAttrAccount as String: "server"]
+
+    static func load() -> Link.Server? {
+        var found: CFTypeRef?
+        guard SecItemCopyMatching(item.merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &found) == errSecSuccess,
+              let data = found as? Data else { return nil }
+        return Link.server(String(decoding: data, as: UTF8.self))
+    }
+
+    /// Keeps the server link as pasted; it is parsed again on load.
+    static func save(_ link: String) -> Bool {
+        SecItemDelete(item as CFDictionary)
+        let add = item.merging([kSecValueData as String: Data(link.trimmingCharacters(in: .whitespacesAndNewlines).utf8),
+                                kSecAttrLabel as String: "Deck phone mailbox server",
+                                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 }
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
 }

@@ -40,7 +40,7 @@ final class PlanFocusTests: XCTestCase {
 
     func testPassedTimeMovesToTomorrow() {
         let p = QuickAdd.parse("call mom at 5pm", now: Date())
-        XCTAssertEqual(p.title, "call mom")
+        XCTAssertEqual(p.title, "Call mom")
         XCTAssertTrue(p.hasTime)
         XCTAssertEqual(cal.component(.hour, from: p.date!), 17)
         XCTAssertGreaterThan(p.date!, Date())
@@ -54,6 +54,8 @@ final class PlanFocusTests: XCTestCase {
 
     func testDurations() {
         let cases = ["Gym tomorrow 6pm for an hour": 60, "Gym tomorrow 6pm for one hr": 60, "Gym tomorrow 6pm for half an hour": 30,
+                     "Gym tomorrow 6pm for about half an hour": 30, "Gym tomorrow 6pm for half hour": 30,
+                     "Gym tomorrow 6pm for an hour and a half": 90, "Gym tomorrow 6pm for around 45 min": 45,
                      "Gym tomorrow 6pm for 30 min": 30, "Gym tomorrow 6pm for 45 mins": 45, "Gym tomorrow 6pm for 20 minutes": 20,
                      "Gym tomorrow 6pm for 15m": 15, "Gym tomorrow 6pm for 2 hours": 120, "Gym tomorrow 6pm for 2 hrs": 120,
                      "Gym tomorrow 6pm for 3h": 180, "Gym tomorrow 6pm for 1.5 hours": 90, "Gym tomorrow 6pm": 60]
@@ -69,11 +71,77 @@ final class PlanFocusTests: XCTestCase {
     func testMeetingForAnHour() {
         let now = Date()
         let p = QuickAdd.parse("meeting with prof tomorrow at 3 for an hour", now: now)
-        XCTAssertEqual(p.title, "meeting with prof")
+        XCTAssertEqual(p.title, "Meeting with prof")
         XCTAssertTrue(p.hasTime)
         let tomorrow = cal.date(byAdding: .day, value: 1, to: now)!
         XCTAssertEqual(p.date, cal.date(bySettingHour: 15, minute: 0, second: 0, of: tomorrow))
         XCTAssertEqual(p.date!.addingTimeInterval(Double(p.minutes * 60)), cal.date(bySettingHour: 16, minute: 0, second: 0, of: tomorrow))
+    }
+
+    // MARK: typos and tidy titles (same cases as the phone's QuickParseTests.kt)
+
+    func testTyposInDayWords() {
+        let now = Date()
+        let want = QuickAdd.parse("Gym tomorrow 6pm", now: now)
+        for s in ["Gym tomorow 6pm", "Gym tommorow 6pm", "Gym tmrw 6pm", "Gym tmw 6pm", "Gym 2moro 6pm"] {
+            let p = QuickAdd.parse(s, now: now)
+            XCTAssertEqual(p.date, want.date, s)
+            XCTAssertEqual(p.title, "Gym", s)
+        }
+        for (typo, day) in ["wendesday": "wednesday", "thrusday": "thursday", "fridya": "friday"] {
+            XCTAssertEqual(QuickAdd.parse("Gym \(typo) 6pm", now: now).date, QuickAdd.parse("Gym \(day) 6pm", now: now).date, typo)
+        }
+    }
+
+    func testTyposInLengths() {
+        XCTAssertEqual(QuickAdd.parse("Call tomorrow 11am for hlaf an hour", now: Date()).minutes, 30)
+        XCTAssertEqual(QuickAdd.parse("Call tomorrow 11am for an hoir", now: Date()).minutes, 60)
+        let p = QuickAdd.parse("Call tomorrow 11am for 20 minuts", now: Date())
+        XCTAssertEqual(p.minutes, 20)
+        XCTAssertEqual(p.title, "Call")
+    }
+
+    func testTheScreenshotSentence() {
+        let p = QuickAdd.parse("rrc antony meet tonight 11:30 for about half an hour", now: Date())
+        XCTAssertEqual(p.title, "RRC antony meet")
+        XCTAssertEqual(cal.component(.hour, from: p.date!), 23)
+        XCTAssertEqual(p.minutes, 30)
+        let q = QuickAdd.parse("rrc antony meet tmrw 1130pm for abt half an hr", now: Date())
+        XCTAssertEqual(q.title, "RRC antony meet")
+        XCTAssertEqual(q.minutes, 30)
+        XCTAssertEqual(cal.component(.minute, from: q.date!), 30)
+    }
+
+    func testRealWordsNearKeywordsStayAsTyped() {
+        XCTAssertEqual(QuickAdd.parse("Monica tomorrow", now: Date()).title, "Monica")
+        XCTAssertEqual(QuickAdd.parse("call your mum soon", now: Date()).title, "Call your mum soon")
+        XCTAssertNil(QuickAdd.parse("call your mum soon", now: Date()).date)
+        XCTAssertEqual(QuickAdd.parse("dinner for four tomorrow 7pm", now: Date()).title, "Dinner for four")
+        XCTAssertEqual(QuickAdd.parse("book the hall friday", now: Date()).title, "Book the hall")
+        XCTAssertEqual(QuickAdd.parse("Sat with Sam tomorrow 3pm", now: Date()).title, "Sat with Sam")
+    }
+
+    func testTidyTitles() {
+        let cases = ["rrc meet with Antony tomorrow 3pm": "RRC meet with Antony", "  gym   with Sam,  tomorrow 3pm": "Gym with Sam",
+                     "call Dr Patel tomorrow": "Call Dr Patel", "dr smith tomorrow": "Dr smith",
+                     "cs lab with iPhone team friday 2pm": "CS lab with iPhone team", "buy milk!": "Buy milk"]
+        for (text, title) in cases { XCTAssertEqual(QuickAdd.parse(text, now: Date()).title, title, text) }
+    }
+
+    // MARK: on-device polish (stubbed: no model calls in tests)
+
+    func testPolishKeptOnlyWhenItMeansTheSameTime() async {
+        let raw = "rrc antony meet tmrw 1130pm for abt half an hr"
+        let good = await QuickAdd.polished(raw, now: Date()) { _ in "RRC meeting with Antony tomorrow 11:30pm for half an hour" }
+        XCTAssertEqual(good.title, "RRC meeting with Antony")
+        for bad in ["RRC meeting with Antony tomorrow 10:30pm for half an hour", "RRC meeting with Antony tomorrow 11:30pm for an hour",
+                    "RRC meeting with Antony Friday 11:30pm for half an hour", "tomorrow 11:30pm for half an hour"] {
+            let p = await QuickAdd.polished(raw, now: Date()) { _ in bad }
+            XCTAssertEqual(p.title, "RRC antony meet", bad)
+        }
+        let none = await QuickAdd.polished(raw, now: Date()) { _ in nil }
+        XCTAssertEqual(none.title, "RRC antony meet")
+        XCTAssertEqual(none.minutes, 30)
     }
 
     // MARK: streaks

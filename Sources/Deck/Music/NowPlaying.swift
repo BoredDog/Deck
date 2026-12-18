@@ -1,10 +1,13 @@
 import SwiftUI
 import AppKit
+import Combine
 
 /// Now playing from any app (browsers too) through MediaRemote; falls back to Spotify / Apple Music / YT Music.
 /// Only talks to apps that are already open, never launches them, and only while something shows what's playing.
 @MainActor final class NowPlaying: ObservableObject {
     static let shared = NowPlaying()
+    /// `shared` once something has created it; the phone link reads this so it never starts the reader itself.
+    static let live = CurrentValueSubject<NowPlaying?, Never>(nil)
     @Published var title: String?
     @Published var artist: String?
     @Published var app: String?
@@ -27,6 +30,7 @@ import AppKit
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { NowPlaying.shared.adapter?.terminate() }
         }
+        Self.live.send(self)
     }
 
     /// True while the MediaRemote reader runs; then no Automation permission is needed at all.

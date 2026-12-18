@@ -22,9 +22,12 @@ struct DeckApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultLaunchBehavior(.suppressed)   // never opens by itself; AppDelegate opens it unless started at login
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { MainWindow.show(.settings) }.keyboardShortcut(",", modifiers: .command)
+            }
             // ⌘1…⌘9 follow the sidebar order; ⌘K opens the command bar.
             CommandMenu("Go") {
-                ForEach(Array(Place.allCases.prefix(9).enumerated()), id: \.element) { i, p in
+                ForEach(Array(Place.main.prefix(9).enumerated()), id: \.element) { i, p in
                     Button(p.rawValue) { UserDefaults.standard.set(p.rawValue, forKey: "place"); MainWindow.open() }
                         .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
                 }
@@ -52,12 +55,6 @@ struct DeckApp: App {
         }
         .defaultSize(width: 640, height: 560)
 
-        Settings {
-            SettingsView()
-                .environment(\.accent, Accent.named(themeID))
-                .tint(C.lime)
-                .preferredColorScheme(.dark)
-        }
     }
 }
 
@@ -98,7 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Weather.shared.startIfOn()
             ScreenTime.shared.startIfOn()
             Updater.shared.start()
-            LinkServer.shared.startIfLinked()
+            MailboxClient.shared.startIfLinked()
             LoginItem.enableOnFirstRun()
             // Started quietly at login: no window, everything else runs in the background.
             if !atLogin { MainWindow.open() }
@@ -127,6 +124,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         didSet { if waiting, opener != nil { waiting = false; open() } }
     }
     private static var waiting = false
+
+    /// Opens the main window on a page.
+    static func show(_ place: Place) {
+        UserDefaults.standard.set(place.rawValue, forKey: "place")
+        open()
+    }
 
     static func open() {
         NSApp.activate(ignoringOtherApps: true)

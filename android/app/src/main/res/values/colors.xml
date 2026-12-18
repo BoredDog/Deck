@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="deck_bg">#F2F2F7</color>
+    <!-- The Mac icon's near-black, in light and dark mode alike. -->
+    <color name="launcher_bg">#0C0C0C</color>
+</resources>

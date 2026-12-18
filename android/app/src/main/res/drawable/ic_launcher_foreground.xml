@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Mac icon's "D." (Sources/Deck/Design/Logo.swift, 1024 grid), padded so the dot stays inside
+     the launcher's safe zone on round masks too. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1400"
+    android:viewportHeight="1400">
+    <group android:translateX="188" android:translateY="188">
+        <path
+            android:fillColor="#C6FF3D"
+            android:fillType="evenOdd"
+            android:pathData="M320,262 L494,262 A250,250 0 0 1 494,762 L320,762 A28,28 0 0 1 292,734 L292,290 A28,28 0 0 1 320,262 Z
+                              M426,390 L506.8,390 A122,122 0 0 1 506.8,634 L426,634 A6,6 0 0 1 420,628 L420,396 A6,6 0 0 1 426,390 Z" />
+        <path
+            android:fillColor="#4FC9B8"
+            android:pathData="M760,740 A46,46 0 1 0 852,740 A46,46 0 1 0 760,740 Z" />
+    </group>
+</vector>

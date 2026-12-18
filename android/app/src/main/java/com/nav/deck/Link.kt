@@ -8,28 +8,34 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Base64
+import java.security.SecureRandom
 import java.util.UUID
+import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-/** What the Mac's QR code holds: `deck://link?h=&p=&k=&n=` (docs/sync.md). */
-class Link(val host: String, val port: Int, val key: ByteArray, val name: String) {
+/** What the Mac's QR code holds: `deck://link?u=&t=&k=&n=` (docs/sync.md "Pairing"). */
+class Link(val url: String, val token: String, val key: ByteArray, val name: String) {
     /** Base64url without padding, the form it came in and is stored in. */
     val keyText: String get() = Base64.getUrlEncoder().withoutPadding().encodeToString(key)
-    val url: String get() = "http://${if (':' in host) "[$host]" else host}:$port/v1/sync"
+    val host: String get() = URI(url).host
+    val box = Mailbox.box(key)
+    val enc = Mailbox.enc(key)
+    fun queue(to: String) = "$url/v1/box/$box/$to"
 
     companion object {
-        private const val OCTET = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)"
-        private val ipv4 = Regex("$OCTET(\\.$OCTET){3}")
-        private val ipv6 = Regex("[0-9a-fA-F:.]+")
         private const val LABEL = "[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
         private val hostname = Regex("(?=.{1,253}$)$LABEL(\\.$LABEL)*")
+        private val token = Regex("[A-Za-z0-9_-]+")
 
-        /** An IP literal or a hostname, so nothing else can end up in the URL. */
-        fun isHost(h: String) = when {
-            ':' in h -> ipv6.matches(h) && h.count { it == ':' } in 2..7
-            h.all { it.isDigit() || it == '.' } -> ipv4.matches(h)
-            else -> hostname.matches(h)
+        /** Only https on a Tailscale name (`*.ts.net`), so a link from a web page can't point the phone at someone else's server. */
+        fun server(u: String): String? {
+            val uri = URI(u)
+            val host = uri.host?.lowercase() ?: return null
+            if (uri.scheme?.lowercase() != "https" || uri.rawUserInfo != null || uri.port !in listOf(-1, 443)) return null
+            if (uri.rawQuery != null || uri.rawFragment != null || !hostname.matches(host) || !host.endsWith(".ts.net")) return null
+            return "https://$host${uri.rawPath.orEmpty().trimEnd('/')}"
         }
 
         fun parse(text: String): Link? = runCatching {
@@ -38,25 +44,73 @@ class Link(val host: String, val port: Int, val key: ByteArray, val name: String
             val q = (u.rawQuery ?: return null).split('&').mapNotNull { pair ->
                 pair.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to URLDecoder.decode(it[1], Charsets.UTF_8) }
             }.toMap()
-            val h = q["h"]?.removeSurrounding("[", "]")?.takeIf(::isHost) ?: return null
-            val p = q["p"]?.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+            val url = server(q["u"] ?: return null) ?: return null
+            val t = q["t"]?.takeIf(token::matches) ?: return null
             val k = Base64.getUrlDecoder().decode(q["k"] ?: return null).takeIf { it.size == 32 } ?: return null
-            Link(h, p, k, q["n"]?.trim()?.ifEmpty { null } ?: "your Mac")
+            Link(url, t, k, q["n"]?.trim()?.ifEmpty { null } ?: "your Mac")
         }.getOrNull()
     }
 }
 
-/** The wire format: signing, ops and the snapshot. No Android here, so it runs in JVM tests. */
-object Sync {
-    /** Lowercase hex of HMAC-SHA256(key, "<time>\n<body>"). */
-    fun sign(key: ByteArray, time: Long, body: ByteArray): String {
-        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }
-        mac.update("$time\n".toByteArray())
-        return mac.doFinal(body).joinToString("") { "%02x".format(it) }
+/** The mailbox's crypto and envelopes (docs/sync.md "Keys", "Messages"). No Android here, so it runs in JVM tests. */
+object Mailbox {
+    const val MAX_IDS = 2000
+    const val MAX_AGE = 14 * 24 * 3600_000L
+    private val random = SecureRandom()
+
+    private fun hmac(key: ByteArray, text: String): ByteArray =
+        Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }.doFinal(text.toByteArray())
+
+    fun box(key: ByteArray) = hmac(key, "deck/box/v1").copyOf(16).joinToString("") { "%02x".format(it) }
+    fun enc(key: ByteArray) = hmac(key, "deck/enc/v1")
+
+    private fun gcm(mode: Int, enc: ByteArray, box: String, to: String, nonce: ByteArray) =
+        Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(mode, SecretKeySpec(enc, "AES"), GCMParameterSpec(128, nonce))
+            updateAAD("deck/v1/$box/$to".toByteArray())
+        }
+
+    /** nonce || ciphertext || tag. The nonce is only passed in by tests. */
+    fun seal(enc: ByteArray, box: String, to: String, plain: ByteArray, nonce: ByteArray = ByteArray(12).also(random::nextBytes)): ByteArray =
+        nonce + gcm(Cipher.ENCRYPT_MODE, enc, box, to, nonce).doFinal(plain)
+
+    /** Null if it doesn't open: wrong key, tampered, or meant for another queue or box. */
+    fun open(enc: ByteArray, box: String, to: String, blob: ByteArray): ByteArray? = runCatching {
+        gcm(Cipher.DECRYPT_MODE, enc, box, to, blob.copyOf(12)).doFinal(blob, 12, blob.size - 12)
+    }.getOrNull()
+
+    /** A message from the phone: `{"v":1,"id","at","from","type", …fields}`. */
+    fun message(type: String, vararg fields: Pair<String, Any>, at: Long = System.currentTimeMillis()) = JSONObject().apply {
+        put("v", 1)
+        put("id", UUID.randomUUID().toString())
+        put("at", at)
+        put("from", "phone")
+        put("type", type)
+        for ((k, v) in fields) put(k, v)
     }
 
-    fun body(ops: List<JSONObject>): String = JSONObject().put("ops", JSONArray(ops)).toString()
+    /**
+     * Opens a `GET …/phone` reply: the messages that pass every check, oldest first, and the highest queue id read
+     * (0 if there were none). Ones that don't open, repeat a seen id, or are over 14 days old are dropped.
+     */
+    fun read(link: Link, reply: String, seen: Set<String>, now: Long = System.currentTimeMillis()): Pair<List<JSONObject>, Long> {
+        val list = Sync.list(JSONObject(reply).getJSONArray("messages"))
+        val ids = seen.toMutableSet()
+        val out = list.mapNotNull { m ->
+            val plain = open(link.enc, link.box, "phone", Base64.getDecoder().decode(m.getString("body"))) ?: return@mapNotNull null
+            val o = runCatching { JSONObject(String(plain, Charsets.UTF_8)) }.getOrNull() ?: return@mapNotNull null
+            val id = o.optString("id")
+            if (o.optInt("v") != 1 || id.isEmpty() || !ids.add(id) || now - o.optLong("at") > MAX_AGE) null else o
+        }
+        return out to (list.maxOfOrNull { it.getLong("id") } ?: 0)
+    }
 
+    /** The ids to remember after reading `new`: the last 2000. */
+    fun remember(seen: List<String>, new: List<JSONObject>) = (seen + new.map { it.getString("id") }).takeLast(MAX_IDS)
+}
+
+/** Ops and the snapshot. */
+object Sync {
     /** Every op carries a fresh id (the Mac skips ids it has seen) and when it was made. */
     fun op(type: String, vararg fields: Pair<String, Any?>, at: Long = System.currentTimeMillis()) = JSONObject().apply {
         put("id", UUID.randomUUID().toString())
@@ -72,12 +126,21 @@ object Sync {
     fun deadlineProgress(key: String, progress: String) = op("deadline.progress", "key" to key, "progress" to progress)
     fun focusStart(minutes: Int) = op("focus.start", "minutes" to minutes)
     fun focusStop() = op("focus.stop")
+    /** `toggle`, `next` or `previous`. */
+    fun media(action: String) = op("media.$action")
+    fun volume(value: Int) = op("media.volume", "value" to value)
 
-    /** What's left in the queue after the Mac took `sent`: only ops queued while the request was out. */
-    fun remaining(queue: List<JSONObject>, sent: List<JSONObject>): List<JSONObject> {
+    /** Not yet taken by the Mac. */
+    fun unsent(queue: List<JSONObject>) = queue.filter { !it.has("sent") }
+
+    /** After the Mac took `sent`: those ops are stamped with when they went out, and stay on screen until [shown] drops them. */
+    fun sent(queue: List<JSONObject>, sent: List<JSONObject>, at: Long): List<JSONObject> {
         val ids = sent.map { it.getString("id") }.toSet()
-        return queue.filter { it.getString("id") !in ids }
+        return queue.onEach { if (it.getString("id") in ids) it.put("sent", at) }
     }
+
+    /** Drops sent ops once a snapshot built after they went out arrives: it already shows them, so nothing flickers back. */
+    fun shown(queue: List<JSONObject>, snapshotAt: Long) = queue.filter { !it.has("sent") || it.getLong("sent") >= snapshotAt }
 
     fun list(a: JSONArray?): List<JSONObject> = if (a == null) emptyList() else List(a.length()) { a.getJSONObject(it) }
 }
@@ -94,14 +157,19 @@ data class Deadline(
     fun item() = Moodle.Item(key, title, courseName.ifEmpty { course }, Instant.ofEpochMilli(due))
 }
 
+/** `endsAt` is on the phone's clock: when the snapshot arrived plus `remaining`. Null unless ticking. */
 data class Focus(
     val running: Boolean, val paused: Boolean, val phase: String, val endsAt: Long?,
     val remaining: Int, val todayMinutes: Int, val streak: Int,
 )
 
-/** The Mac's state as of the last sync (docs/sync.md "Response"). */
+/** What the Mac is playing. `volume` is the Mac's output volume, 0–100. */
+data class Media(val title: String, val artist: String, val app: String, val playing: Boolean, val volume: Int)
+
+/** The Mac's state as of the last snapshot (docs/sync.md "Snapshot"). */
 data class Snapshot(
     val at: Long, val mac: String, val tasks: List<Task>, val deadlines: List<Deadline>, val inbox: List<String>, val focus: Focus,
+    val media: Media? = null,
 ) {
     companion object {
         val EMPTY = Snapshot(0, "", emptyList(), emptyList(), emptyList(), Focus(false, false, "focus", null, 0, 0, 0))
@@ -110,9 +178,11 @@ data class Snapshot(
         private fun JSONObject.str(k: String) = if (isNull(k)) "" else optString(k)
         private fun JSONObject.long(k: String) = if (isNull(k)) null else getLong(k)
 
+        /** `got` is when the phone received it (added on arrival): the countdown runs from then, so the clocks needn't agree. */
         fun parse(text: String): Snapshot {
             val o = JSONObject(text)
             val f = o.optJSONObject("focus")
+            val got = o.optLong("got", o.optLong("at"))
             return Snapshot(
                 at = o.optLong("at"),
                 mac = o.str("mac"),
@@ -123,9 +193,11 @@ data class Snapshot(
                 },
                 inbox = o.optJSONArray("inbox")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList(),
                 focus = f?.let {
-                    Focus(it.optBoolean("running"), it.optBoolean("paused"), it.str("phase"), it.long("endsAt"),
+                    val ticking = it.optBoolean("running") && !it.optBoolean("paused")
+                    Focus(it.optBoolean("running"), it.optBoolean("paused"), it.str("phase"), if (ticking) got + it.optInt("remaining") * 1000L else null,
                         it.optInt("remaining"), it.optInt("todayMinutes"), it.optInt("streak"))
                 } ?: EMPTY.focus,
+                media = o.optJSONObject("media")?.let { Media(it.str("title"), it.str("artist"), it.str("app"), it.optBoolean("playing"), it.optInt("volume")) },
             )
         }
 
@@ -136,7 +208,7 @@ data class Snapshot(
             "- ${stamp.format(Instant.ofEpochMilli(at).atZone(zone))}  $text"
     }
 
-    /** The snapshot with the ops still waiting to go out, so the screen shows your changes straight away. */
+    /** The snapshot with your ops on top (unsent, or sent but not in a snapshot yet), so the screen shows your changes straight away. */
     fun with(ops: List<JSONObject>): Snapshot = ops.fold(this) { s, o -> s.applying(o) }
 
     private fun applying(o: JSONObject): Snapshot = when (o.optString("type")) {
@@ -153,6 +225,8 @@ data class Snapshot(
             copy(focus = focus.copy(running = true, paused = false, phase = "focus", endsAt = o.getLong("at") + m * 60_000L, remaining = m * 60))
         }
         "focus.stop" -> copy(focus = focus.copy(running = false, paused = false, endsAt = null))
+        "media.toggle" -> copy(media = media?.copy(playing = !media.playing))
+        "media.volume" -> copy(media = media?.copy(volume = o.getInt("value")))
         else -> this
     }
 

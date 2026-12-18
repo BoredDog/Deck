@@ -23,6 +23,7 @@ enum InboxModels { static let all: [any PersistentModel.Type] = [] }
     static func start() {
         guard Bundle.main.bundleIdentifier != nil else { return } // notifications need a real app bundle
         UNUserNotificationCenter.current().delegate = InboxNotifications.shared
+        UNUserNotificationCenter.current().setNotificationCategories(Companion.categories)
     }
 
     /// "While you focused: 3 downloads finished, 1 file converted"
@@ -83,10 +84,30 @@ final class InboxNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler done: @escaping () -> Void) {
-        let path = response.notification.request.content.userInfo["file"] as? String
+        let info = response.notification.request.content.userInfo
+        let path = info["file"] as? String, reveal = info["reveal"] as? String, link = info["url"] as? String
+        let sms = info["sms"] as? String, phone = info["phone"] != nil
+        let reply = (response as? UNTextInputNotificationResponse)?.userText
+        if response.actionIdentifier == UNNotificationDismissActionIdentifier {
+            let key = response.notification.request.identifier
+            let fromPhone = response.notification.request.content.categoryIdentifier == Companion.phoneCategory
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { if fromPhone { Companion.shared.dismissed([key]) } }
+                done()
+            }
+            return
+        }
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                if let path, FileManager.default.fileExists(atPath: path) {
+                if let sms, let reply {
+                    Companion.shared.reply(to: sms, reply)
+                } else if let url = link.flatMap(Companion.webURL) {
+                    NSWorkspace.shared.open(url)
+                } else if let reveal, FileManager.default.fileExists(atPath: reveal) {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: reveal)])
+                } else if phone {
+                    MainWindow.show(.phone)
+                } else if let path, FileManager.default.fileExists(atPath: path) {
                     NSWorkspace.shared.open(URL(fileURLWithPath: path))
                 } else {
                     UserDefaults.standard.set(Place.inbox.rawValue, forKey: "place")

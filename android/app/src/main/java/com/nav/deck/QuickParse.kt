@@ -26,7 +26,7 @@ object QuickParse {
         "saturday|sat|sunday|sun)"
 
     private fun rx(p: String) = Regex(p, RegexOption.IGNORE_CASE)
-    private val duration = rx("\\bfor\\s+(?:(?:an?|one)\\s+(?:hour|hr)|(half)\\s+an\\s+hour|(\\d+(?:\\.\\d+)?)\\s*(hours?|hrs?|h|minutes?|mins?|m))\\b")
+    private val duration = rx("\\bfor\\s+(?:(?:about|around|roughly|approx(?:imately)?|like|~)\\s*)?(?:(half)\\s+(?:an\\s+)?(?:hour|hr)|(?:an?|one)\\s+(?:hour|hr)(\\s+and\\s+a\\s+half)?|(\\d+(?:\\.\\d+)?)\\s*(hours?|hrs?|h|minutes?|mins?|m))\\b")
     private val dayAfter = rx("$PRE\\b(?:the\\s+)?day\\s+after\\s+tomorrow\\b")
     private val relDay = rx("$PRE\\b(today|tonight|tomorrow|tmrw|tmr)\\b")
     private val inDays = rx("\\bin\\s+(\\d{1,3})\\s+(days?|weeks?)\\b")
@@ -35,13 +35,50 @@ object QuickParse {
     private val numeric = rx("$PRE\\b(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d{2}))?\\b")
     private val weekday = rx("$PRE\\b(next\\s+)?$WEEKDAY\\b")
     private val named = rx("$PRE\\b(noon|midday|midnight)\\b")
-    private val ampm = rx("$PRE\\b(1[0-2]|0?[1-9])(?::([0-5]\\d))?\\s*(a\\.?m\\.?|p\\.?m\\.?)(?![a-z])")
+    private val ampm = rx("$PRE\\b(1[0-2]|0?[1-9])(?::?([0-5]\\d))?\\s*(a\\.?m\\.?|p\\.?m\\.?)(?![a-z])")
     private val clock = rx("$PRE\\b([01]?\\d|2[0-3]):([0-5]\\d)\\b")
     private val atHour = rx("\\bat\\s+([1-9]|1\\d|2[0-3])\\b(?![:/])")
 
+    // Date and time words a typo can still reach. Left out because a real word sits one letter away:
+    // noon (soon), next (text), this (thus), march (match), june (jane), july (jury), and every word under 4 letters.
+    private val keywords = listOf("today", "tonight", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday",
+        "saturday", "sunday", "january", "february", "april", "august", "september", "october", "november", "december",
+        "midnight", "morning", "afternoon", "evening", "hour", "half", "minute", "about", "around")
+    private val aliases = mapOf("tmrw" to "tomorrow", "tmr" to "tomorrow", "tmw" to "tomorrow", "2moro" to "tomorrow", "abt" to "about")
+    private val notAcronyms = setOf("mr", "mrs", "ms", "dr", "st", "vs", "pls", "thx", "hmm")
+    private val token = Regex("[A-Za-z0-9]+")
+
+    /** "tomorow" → "tomorrow": the one keyword within 1 edit (2 from 7 letters), else the word as typed. */
+    private fun fix(word: String): String {
+        val w = word.lowercase()
+        aliases[w]?.let { return it }
+        if (w.length < 4 || !w.all { it in 'a'..'z' } || w in keywords || w.removeSuffix("s") in keywords) return word
+        val near = keywords.map { it to edits(w, it) }.filter { it.second <= if (w.length >= 7) 2 else 1 }
+        val best = near.minOfOrNull { it.second } ?: return word
+        return near.filter { it.second == best }.singleOrNull()?.first ?: word
+    }
+
+    /** Inserts, deletes, changes and swaps of two neighbours that turn a into b. */
+    private fun edits(a: String, b: String): Int {
+        val d = Array(a.length + 1) { i -> IntArray(b.length + 1) { j -> if (i == 0) j else if (j == 0) i else 0 } }
+        for (i in 1..a.length) for (j in 1..b.length) {
+            d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) d[i][j] = minOf(d[i][j], d[i - 2][j - 2] + 1)
+        }
+        return d[a.length][b.length]
+    }
+
+    /** Capital first letter, "rrc" → "RRC" (short, all lowercase, no vowels), no stray punctuation at the ends. */
+    internal fun tidy(title: String): String = title.split(' ').filter { it.isNotBlank() }
+        .joinToString(" ") { w -> if (w.length in 2..4 && w.all { it in 'a'..'z' } && w.none { it in "aeiouy" } && w !in notAcronyms) w.uppercase() else w }
+        .trim(' ', ',', ';', '-', '.', ':', '!', '?')
+        .replaceFirstChar { it.uppercase() }
+
     fun parse(input: String, now: LocalDateTime): Parsed {
         val original = input.trim().replace(Regex("\\s+"), " ")
-        var text = " $original "
+        val typed = original.split(' ')
+        val fixed = typed.map { w -> token.replace(w) { fix(it.value) } }
+        var text = " ${fixed.joinToString(" ")} "
         // Removes the match only when it made sense (so "31/02" stays in the title instead of vanishing).
         fun <T : Any> take(r: Regex, read: (List<String>) -> T?): T? {
             val m = r.find(text) ?: return null
@@ -53,16 +90,18 @@ object QuickParse {
         val minutes = take(duration) { g ->
             when {
                 g[1].isNotEmpty() -> 30
-                g[2].isEmpty() -> 60
-                g[3].lowercase().startsWith("h") -> (g[2].toDouble() * 60).toInt()
-                else -> g[2].toDouble().toInt()
+                g[2].isNotEmpty() -> 90
+                g[3].isEmpty() -> 60
+                g[4].lowercase().startsWith("h") -> (g[3].toDouble() * 60).toInt()
+                else -> g[3].toDouble().toInt()
             }.takeIf { it > 0 }
         } ?: DEFAULT_MINUTES
 
         val today = now.toLocalDate()
         var fromWeekday = false
+        var night = false
         val date: LocalDate? = take(dayAfter) { today.plusDays(2) }
-            ?: take(relDay) { g -> if (g[1].lowercase() in setOf("today", "tonight")) today else today.plusDays(1) }
+            ?: take(relDay) { g -> night = g[1].lowercase() == "tonight"; if (g[1].lowercase() in setOf("today", "tonight")) today else today.plusDays(1) }
             ?: take(inDays) { g -> g[1].toLong().let { if (g[2].lowercase().startsWith("w")) today.plusWeeks(it) else today.plusDays(it) } }
             ?: take(dayMonth) { g -> upcoming(today, monthOf(g[2]), g[1].toInt()) }
             ?: take(monthDay) { g -> upcoming(today, monthOf(g[1]), g[2].toInt()) }
@@ -76,14 +115,15 @@ object QuickParse {
                 else today.with(TemporalAdjusters.nextOrSame(dow)).also { fromWeekday = true }
             }
 
+        fun evening(h: Int) = if (night && h in 1..11) h + 12 else h   // "tonight 11:30" is 23:30
         val time: LocalTime? = take(named) { g -> if (g[1].lowercase() == "midnight") LocalTime.MIDNIGHT else LocalTime.NOON }
             ?: take(ampm) { g ->
                 val pm = g[3].lowercase().startsWith("p")
                 LocalTime.of(g[1].toInt() % 12 + if (pm) 12 else 0, g[2].ifEmpty { "0" }.toInt())
             }
-            ?: take(clock) { g -> LocalTime.of(g[1].toInt(), g[2].toInt()) }
+            ?: take(clock) { g -> LocalTime.of(evening(g[1].toInt()), g[2].toInt()) }
             // "at 3" means 3 in the afternoon; 8 to 11 stay morning.
-            ?: take(atHour) { g -> g[1].toInt().let { LocalTime.of(if (it in 1..7) it + 12 else it, 0) } }
+            ?: take(atHour) { g -> g[1].toInt().let { LocalTime.of(evening(if (it in 1..7) it + 12 else it), 0) } }
 
         val start = when {
             time != null -> {
@@ -102,8 +142,27 @@ object QuickParse {
         fun bare(w: String) = w.lowercase().trim(',', '.', ';', '-')
         while (words.isNotEmpty() && bare(words.last()) in fillers) words.removeAt(words.lastIndex)
         while (words.isNotEmpty() && bare(words.first()) in fillers) words.removeAt(0)
-        val title = words.joinToString(" ").trim(' ', ',', ';', '-')
+        // A fixed word the parse didn't use goes back as typed, so "your" never becomes "hour" in a title.
+        var next = 0
+        val title = tidy(words.joinToString(" ") { w ->
+            val k = (next until fixed.size).firstOrNull { fixed[it] == w } ?: return@joinToString w
+            next = k + 1
+            typed[k]
+        })
         return Parsed(title.ifEmpty { original }, start, time != null, minutes)
+    }
+
+    /**
+     * The Smart polish line's title when it means the same day, time and length as the raw text, else null
+     * (Planner.swift `QuickAdd.polished`). A shared word catches a model that dropped or swapped the title;
+     * "apt" → "appointment" alone still passes.
+     */
+    fun polishedTitle(raw: String, polished: String, now: LocalDateTime): String? {
+        val plain = parse(raw, now)
+        val p = parse(polished, now)
+        fun words(t: String) = t.lowercase().split(' ').toSet()
+        val shared = (words(p.title) intersect words(plain.title)).isNotEmpty()
+        return p.title.takeIf { p.start == plain.start && p.hasTime == plain.hasTime && p.minutes == plain.minutes && shared }
     }
 
     /** That day this year, or next year if it already passed. */

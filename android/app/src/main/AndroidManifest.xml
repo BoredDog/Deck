@@ -1,19 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
-    <!-- For your own Moodle calendar link and your own Mac over Tailscale. -->
+    <!-- For your own Moodle calendar link and your own mailbox, which carries messages to and from your Mac. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- To see whether a VPN (Tailscale) is already up before a background sync. -->
+    <!-- To reconnect to the mailbox as soon as a new network comes up. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Sound: attaching the equalizer to music apps' audio sessions, in a media foreground service. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Mac connection: a foreground service that waits for messages from your Mac. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Texts on Mac (only once you turn it on): read your texts and send the ones you write on the Mac;
+         contact names so the Mac shows "Sam", not a number. -->
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Find this phone: the ring from your Mac shows over the lock screen. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Photo backup to your home server (only once you turn it on): your photos and videos, the ones you picked if you
+         chose "Select photos", with their location kept; uploads run in a data sync foreground service. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
-    <queries><package android:name="com.tailscale.ipn" /></queries>
+    <queries>
+        <!-- Sound: to show app names ("Spotify") for the audio it is processing. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
-    <!-- No backup, so the Moodle link and the Mac's key never leave the phone.
-         Cleartext is for the Mac only: Tailscale encrypts it and every request is signed. -->
+    <!-- No backup, so the Moodle link, the mailbox token and the Mac's key never leave the phone.
+         No cleartext: Moodle and the mailbox are both https. -->
     <application
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/no_backup"
@@ -36,5 +65,116 @@
                 <data android:scheme="deck" android:host="link" />
             </intent-filter>
         </activity>
+
+        <!-- Long-polls the mailbox while linked. -->
+        <service
+            android:name=".LinkService"
+            android:exported="false"
+            android:foregroundServiceType="remoteMessaging" />
+
+        <!-- Notifications on Mac: forwards the apps you choose, once you allow notification access. -->
+        <service
+            android:name=".NotifyListener"
+            android:exported="true"
+            android:label="Deck: notifications on your Mac"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- "Send to Mac" in the share sheet: one link, text or file. -->
+        <activity
+            android:name=".ShareActivity"
+            android:exported="true"
+            android:label="Send to Mac"
+            android:theme="@style/Deck.Clear"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- "Back up to home server" in the share sheet: any files, kept as plain files on your home server.
+             No noHistory: it stays until the files are copied, as their read access ends with it. -->
+        <activity
+            android:name=".BackupShareActivity"
+            android:exported="true"
+            android:label="Back up to home server"
+            android:theme="@style/Deck.Clear"
+            android:excludeFromRecents="true"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- WorkManager's own service runs the backup uploads in the foreground. -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
+        <!-- Reads the clipboard for the connection notification's "Send clipboard" (only an app in front may). -->
+        <activity
+            android:name=".ClipActivity"
+            android:exported="false"
+            android:theme="@style/Deck.Clear"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="" />
+
+        <activity
+            android:name=".RingActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+
+        <!-- A sent text's result and the ring's Stop button; only Deck's own PendingIntents reach it. -->
+        <receiver android:name=".PhoneReceiver" android:exported="false" />
+
+        <!-- Share PDF hands a scan to another app; nothing outside filesDir/scans. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/scan_paths" />
+        </provider>
+
+        <!-- Scan: asks Google Play services for its text reader ahead of the first scan. The scanner itself runs in Play
+             services, so Deck needs no camera permission. -->
+        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="ocr" />
+
+        <!-- The session receiver is registered inside this service at runtime, not here:
+             the broadcasts are implicit, and a foreground service keeps the process uncached. -->
+        <service
+            android:name=".tuner.TunerService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <service
+            android:name=".tuner.TunerTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_eq"
+            android:label="Deck EQ"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
     </application>
 </manifest>

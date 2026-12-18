@@ -1,6 +1,9 @@
 import SwiftUI
 import SwiftData
 import EventKit
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 struct PlanEvent: Identifiable, Equatable { let id: String; var title: String; var start: Date; var end: Date; var colorHex: UInt32? = nil }
 struct PlanTask: Identifiable, Equatable { let id: String; var title: String; var due: Date?; var done: Bool; var hasTime = false }
@@ -48,28 +51,93 @@ enum PlanModels { static let all: [any PersistentModel.Type] = [Habit.self, Week
 
 /// Reads "Lunch with Sam Friday 1pm for 30 min" into a title, a date and a length in minutes (60 when not said).
 enum QuickAdd {
-    /// "for an hour", "for half an hour", "for 30 min", "for 1.5 hours", the same as the phone's QuickParse.kt.
+    /// "for an hour", "for about half an hour", "for an hour and a half", "for 30 min", "for 1.5 hours", the same as the phone's QuickParse.kt.
     private static let duration = try! NSRegularExpression(
-        pattern: #"\bfor\s+(?:(?:an?|one)\s+(?:hour|hr)|(half)\s+an\s+hour|(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m))\b"#,
+        pattern: #"\bfor\s+(?:(?:about|around|roughly|approx(?:imately)?|like|~)\s*)?(?:(half)\s+(?:an\s+)?(?:hour|hr)|(?:an?|one)\s+(?:hour|hr)(\s+and\s+a\s+half)?|(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m))\b"#,
         options: .caseInsensitive)
     private static let timeWords = try! NSRegularExpression(
         pattern: #"\d{1,2}(:\d{2})?\s*(am|pm|a\.m\.|p\.m\.)|\d{1,2}:\d{2}|\bnoon\b|\bmidnight\b|\bat \d{1,2}\b"#,
         options: .caseInsensitive)
     private static let fillers: Set<String> = ["at", "on", "by", "due", "for", "from", "this", "next"]
+    /// "remind me to call mum at 5" or "call mum at 5, remind me": a reminder, not an event (the phone's QuickParse.kt too).
+    private static let remindMe = try! NSRegularExpression(pattern: #"\bremind\s+me(\s+to)?\b"#, options: .caseInsensitive)
+    typealias Parsed = (title: String, date: Date?, hasTime: Bool, minutes: Int)
+
+    // Date and time words a typo can still reach, the same list as the phone. Left out because a real word sits one letter away:
+    // noon (soon), next (text), this (thus), march (match), june (jane), july (jury), and every word under 4 letters.
+    private static let keywords = ["today", "tonight", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday",
+        "saturday", "sunday", "january", "february", "april", "august", "september", "october", "november", "december",
+        "midnight", "morning", "afternoon", "evening", "hour", "half", "minute", "about", "around"]
+    private static let aliases = ["tmrw": "tomorrow", "tmr": "tomorrow", "tmw": "tomorrow", "2moro": "tomorrow", "abt": "about"]
+    private static let notAcronyms: Set<String> = ["mr", "mrs", "ms", "dr", "st", "vs", "pls", "thx", "hmm"]
+
+    /// "tomorow" → "tomorrow": the one keyword within 1 edit (2 from 7 letters), else the word as typed.
+    private static func fix(_ word: String) -> String {
+        let w = word.lowercased()
+        if let a = aliases[w] { return a }
+        let stem = w.hasSuffix("s") ? String(w.dropLast()) : w
+        guard w.count >= 4, w.allSatisfy({ ("a"..."z").contains($0) }), !keywords.contains(w), !keywords.contains(stem) else { return word }
+        let near = keywords.map { ($0, edits(w, $0)) }.filter { $0.1 <= (w.count >= 7 ? 2 : 1) }
+        guard let best = near.map(\.1).min() else { return word }
+        let top = near.filter { $0.1 == best }
+        return top.count == 1 ? top[0].0 : word
+    }
+
+    /// Inserts, deletes, changes and swaps of two neighbours that turn a into b.
+    private static func edits(_ a: String, _ b: String) -> Int {
+        let a = Array(a), b = Array(b)
+        var d = (0...a.count).map { i in (0...b.count).map { j in i == 0 ? j : j == 0 ? i : 0 } }
+        for i in 1...a.count { for j in 1...b.count {
+            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+            if i > 1, j > 1, a[i - 1] == b[j - 2], a[i - 2] == b[j - 1] { d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1) }
+        } }
+        return d[a.count][b.count]
+    }
+
+    /// Capital first letter, "rrc" → "RRC" (short, all lowercase, no vowels), no stray punctuation at the ends.
+    static func tidy(_ title: String) -> String {
+        let t = title.split(separator: " ").map { w in
+            (2...4).contains(w.count) && w.allSatisfy({ ("a"..."z").contains($0) }) && !w.contains(where: { "aeiouy".contains($0) })
+                && !notAcronyms.contains(String(w)) ? w.uppercased() : String(w)
+        }.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " ,;-.:!?"))
+        return t.prefix(1).uppercased() + t.dropFirst()
+    }
 
     /// Relative words ("tomorrow") resolve against the system clock (NSDataDetector has no public reference date);
     /// `now` is used to push a time that already passed today ("call mom at 5pm" said at 6pm) to tomorrow.
-    static func parse(_ text: String, now: Date) -> (title: String, date: Date?, hasTime: Bool, minutes: Int) {
-        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func isReminder(_ raw: String) -> Bool {
+        remindMe.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)) != nil
+    }
+
+    static func parse(_ raw: String, now: Date) -> Parsed {
+        let raw = remindMe.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: " ")
+        let typed = raw.split(whereSeparator: \.isWhitespace).map(String.init)
+        let fixed = typed.map { $0.replacing(#/[A-Za-z0-9]+/#) { fix(String($0.output)) } }
+        var text = fixed.joined(separator: " ")
+        // Fillers off the ends; a fixed word the parse didn't use goes back as typed, so "your" never becomes "hour" in a title.
+        func title(_ rest: String) -> String {
+            var words = rest.split(separator: " ").map(String.init)
+            func bare(_ w: String) -> String { w.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ",.;-")) }
+            while let w = words.last, fillers.contains(bare(w)) { words.removeLast() }
+            while let w = words.first, fillers.contains(bare(w)) { words.removeFirst() }
+            var next = 0
+            let t = tidy(words.map { w in
+                guard let k = fixed[next...].firstIndex(of: w) else { return w }
+                next = k + 1
+                return typed[k]
+            }.joined(separator: " "))
+            return t.isEmpty ? tidy(raw) : t
+        }
         var minutes = 60
         if let m = duration.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), let r = Range(m.range, in: text) {
             func group(_ i: Int) -> String? { Range(m.range(at: i), in: text).map { String(text[$0]) } }
-            let n = group(1) != nil ? 30 : group(2).flatMap(Double.init).map { group(3)!.lowercased().hasPrefix("h") ? Int($0 * 60) : Int($0) } ?? 60
+            let n = group(1) != nil ? 30 : group(2) != nil ? 90
+                : group(3).flatMap(Double.init).map { group(4)!.lowercased().hasPrefix("h") ? Int($0 * 60) : Int($0) } ?? 60
             if n > 0 { minutes = n; text = text.replacingCharacters(in: r, with: " ").trimmingCharacters(in: .whitespaces) }
         }
         guard let det = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue),
               let m = det.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              var date = m.date, let r = Range(m.range, in: text) else { return (text, nil, false, minutes) }
+              var date = m.date, let r = Range(m.range, in: text) else { return (title(text), nil, false, minutes) }
         let phrase = String(text[r])
         let hasTime = timeWords.firstMatch(in: phrase, range: NSRange(phrase.startIndex..., in: phrase)) != nil
         let cal = Calendar.current
@@ -79,12 +147,48 @@ enum QuickAdd {
         } else {
             date = cal.startOfDay(for: date)
         }
-        var words = text.replacingCharacters(in: r, with: " ").split(separator: " ").map(String.init)
-        while let w = words.last, fillers.contains(w.lowercased()) { words.removeLast() }
-        while let w = words.first, fillers.contains(w.lowercased()) { words.removeFirst() }
-        let title = words.joined(separator: " ")
-        return (title.isEmpty ? text : title, date, hasTime, minutes)
+        return (title(text.replacingCharacters(in: r, with: " ")), date, hasTime, minutes)
     }
+
+    /// The polished line's reading when it means the same day, time and length as the raw text; otherwise the raw reading.
+    static func polished(_ raw: String, now: Date, polisher: (String) async -> String? = polish) async -> Parsed {
+        let plain = parse(raw, now: now)
+        guard let line = await polisher(raw) else { return plain }
+        let p = parse(line, now: now)
+        // Same words in common catches a model that dropped or swapped the title; "apt" → "appointment" alone still passes.
+        let shared = !Set(p.title.lowercased().split(separator: " ")).isDisjoint(with: plain.title.lowercased().split(separator: " "))
+        return p.date == plain.date && p.hasTime == plain.hasTime && p.minutes == plain.minutes && shared ? p : plain
+    }
+
+    /// Apple's on-device model rewrites the line clean and correctly spelled. Nil without the model, on an error, or after 3 s.
+    static func polish(_ raw: String) async -> String? {
+        #if canImport(FoundationModels)
+        guard #available(macOS 26, *), SystemLanguageModel.default.isAvailable else { return nil }
+        return await withTaskGroup(of: String?.self) { g in
+            g.addTask {
+                let session = LanguageModelSession(instructions: polishInstructions)
+                guard let out = try? await session.respond(to: raw, options: GenerationOptions(samplingMode: .greedy)) else { return nil }
+                let line = out.content.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+                return line.trimmingCharacters(in: CharacterSet(charactersIn: "\"“” "))
+            }
+            g.addTask { try? await Task.sleep(for: .seconds(3)); return nil }
+            defer { g.cancelAll() }
+            return await g.next() ?? nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    private static let polishInstructions = """
+        You tidy lines typed into a calendar's quick add. Rewrite the line as one clean, correctly spelled English line.
+        Keep every day, date, time and duration and every name exactly as meant. Write times like 11:30pm, durations like \
+        "for half an hour", and acronyms in capitals. You may add a small linking word such as "with" when the line implies it. \
+        Never invent details, never add a day, time, place or person that is not there. Reply with the line only.
+        Examples:
+        dentist apt fri 3pm -> Dentist appointment Friday 3pm
+        call mum tmrw at 5 for 10 mins -> Call Mum tomorrow at 5 for 10 minutes
+        """
 }
 
 /// Day math shared by habits, focus streaks and heatmaps.
@@ -227,10 +331,11 @@ enum Days {
     }
 
     /// "Type it like you'd say it": a time makes an event, a day makes a reminder due then, nothing makes a plain reminder.
+    /// "remind me to …" always makes a reminder.
     func quickAdd(_ text: String) {
         let p = QuickAdd.parse(text, now: .now)
         guard !p.title.isEmpty else { return }
-        if let date = p.date, p.hasTime, calendarAccess { addEvent(p.title, start: date, minutes: p.minutes) }
+        if !QuickAdd.isReminder(text), let date = p.date, p.hasTime, calendarAccess { addEvent(p.title, start: date, minutes: p.minutes) }
         else { addTask(p.title, due: p.date, hasTime: p.hasTime) }
     }
 

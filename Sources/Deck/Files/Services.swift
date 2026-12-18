@@ -16,6 +16,18 @@ final class ServicesProvider: NSObject {
         hand(pboard, tool: .smaller)
     }
 
+    @objc func sendToPhone(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        Task { @MainActor in
+            for url in urls { Companion.shared.post(title: "Send to Phone", body: await Companion.shared.sendFile(url)) }
+        }
+    }
+
+    @objc func backUpFiles(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        Task { @MainActor in Backup.shared.add(urls) }
+    }
+
     private func hand(_ pboard: NSPasteboard, tool: FileTool) {
         let urls = pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         Task { @MainActor in

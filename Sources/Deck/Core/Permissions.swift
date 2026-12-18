@@ -16,7 +16,7 @@ enum Permission: String, CaseIterable {
         case .loginItems: "One-time approval for Deck's helper"
         case .keychain: "Deck keeps one private key in your Keychain"
         case .adminPassword: "Deck needs your password to block websites"
-        case .phoneLink: "Deck would like to let your phone connect"
+        case .phoneLink: "Deck would like to sync with your phone"
         }
     }
 
@@ -43,7 +43,7 @@ enum Permission: String, CaseIterable {
         case .adminPassword:
             "Blocking websites means changing a system file, which needs your Mac password. To stop being asked, set up the helper in Focus → Block distractions."
         case .phoneLink:
-            "So Deck on your phone can send and fetch your tasks, notes, focus and deadlines over Tailscale. Only your linked phone gets in. If macOS asks whether Deck may accept incoming connections, choose Allow."
+            "So Deck on your phone can send and fetch your tasks, notes, focus and deadlines through the mailbox on your home server. Everything is encrypted on this Mac and your phone; the server only passes along scrambled bytes. Deck keeps the link key in your Keychain."
         }
     }
 

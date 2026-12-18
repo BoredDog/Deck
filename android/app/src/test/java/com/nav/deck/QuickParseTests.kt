@@ -44,7 +44,7 @@ class QuickParseTests {
 
     @Test fun timeOnlyIsToday() {
         val r = p("call mom at 5pm")
-        assertEquals("call mom", r.title)
+        assertEquals("Call mom", r.title)
         assertEquals(at(11, 16, 17), r.start)
     }
 
@@ -62,7 +62,7 @@ class QuickParseTests {
 
     @Test fun theUsualSentence() {
         val r = p("meeting with prof tomorrow at 3 for an hour")
-        assertEquals("meeting with prof", r.title)
+        assertEquals("Meeting with prof", r.title)
         assertEquals(at(11, 17, 15), r.start)
         assertEquals(60, r.minutes)
     }
@@ -72,6 +72,11 @@ class QuickParseTests {
         assertEquals(120, p("Group study friday 4pm for 2 hours").minutes)
         assertEquals(90, p("Lab tomorrow 2pm for 1.5 hrs").minutes)
         assertEquals(30, p("Call tomorrow 11am for half an hour").minutes)
+        // The screenshot bug: "about" between "for" and the length.
+        p("rrc antony meet tomorrow 11:30pm for about half an hour").let { assertEquals(30, it.minutes); assertEquals("RRC antony meet", it.title) }
+        assertEquals(30, p("Call tomorrow 11am for half hour").minutes)
+        assertEquals(90, p("Call tomorrow 11am for an hour and a half").minutes)
+        assertEquals(45, p("Call tomorrow 11am for around 45 min").minutes)
         assertEquals(QuickParse.DEFAULT_MINUTES, p("Dentist tomorrow 3pm").minutes)
     }
 
@@ -150,5 +155,83 @@ class QuickParseTests {
 
     @Test fun commaBeforeDateIsDropped() {
         assertEquals("Lunch with Sam", p("Lunch with Sam, Friday 1pm").title)
+    }
+
+    // MARK: Typos (same cases as PlanFocusTests.swift)
+
+    @Test fun typosInDayWords() {
+        for (s in listOf("Gym tomorow 6pm", "Gym tommorow 6pm", "Gym tmrw 6pm", "Gym tmw 6pm", "Gym 2moro 6pm")) {
+            assertEquals(s, at(11, 17, 18), p(s).start)
+            assertEquals(s, "Gym", p(s).title)
+        }
+        assertEquals(at(11, 18, 18), p("Gym wendesday 6pm").start)
+        assertEquals(at(11, 19, 18), p("Gym thrusday 6pm").start)
+        assertEquals(at(11, 20, 18), p("Gym fridya 6pm").start)
+    }
+
+    @Test fun typosInLengths() {
+        assertEquals(30, p("Call tomorrow 11am for hlaf an hour").minutes)
+        assertEquals(60, p("Call tomorrow 11am for an hoir").minutes)
+        assertEquals(20, p("Call tomorrow 11am for 20 minuts").minutes)
+        assertEquals("Call", p("Call tomorrow 11am for 20 minuts").title)
+    }
+
+    @Test fun theScreenshotSentence() {
+        val r = p("rrc antony meet tonight 11:30 for about half an hour")
+        assertEquals("RRC antony meet", r.title)
+        assertEquals(at(11, 16, 23, 30), r.start)
+        assertEquals(30, r.minutes)
+        assertEquals(at(11, 17, 23, 30), p("rrc antony meet tmrw 1130pm for abt half an hr").start)
+        assertEquals(30, p("rrc antony meet tmrw 1130pm for abt half an hr").minutes)
+    }
+
+    @Test fun realWordsNearKeywordsStayAsTyped() {
+        assertEquals("Monica", p("Monica tomorrow").title)
+        assertEquals("Call your mum soon", p("call your mum soon").title)
+        assertNull(p("call your mum soon").start)
+        assertEquals("Dinner for four", p("dinner for four tomorrow 7pm").title)
+        assertEquals("Book the hall", p("book the hall friday").title)
+        assertEquals("Sat with Sam", p("Sat with Sam tomorrow 3pm").title)
+        assertEquals("Reply to text", p("reply to text friday").title)
+    }
+
+    // MARK: Tidy titles
+
+    @Test fun tidyTitles() {
+        assertEquals("RRC meet with Antony", p("rrc meet with Antony tomorrow 3pm").title)
+        assertEquals("Gym with Sam", p("  gym   with Sam,  tomorrow 3pm").title)
+        assertEquals("Call Dr Patel", p("call Dr Patel tomorrow").title)
+        assertEquals("Dr smith", p("dr smith tomorrow").title)
+        assertEquals("CS lab with iPhone team", p("cs lab with iPhone team friday 2pm").title)
+        assertEquals("Buy milk", p("buy milk!").title)
+    }
+
+    // MARK: Smart polish acceptance (Mac: testPolishKeptOnlyWhenItMeansTheSameTime). No model calls in tests.
+
+    @Test fun polishKeptOnlyWhenItMeansTheSameTime() {
+        val raw = "rrc antony meet tmrw 1130pm for abt half an hr"
+        assertEquals("RRC antony meet", p(raw).title)
+        assertEquals(
+            "RRC meeting with Antony",
+            QuickParse.polishedTitle(raw, "RRC meeting with Antony tomorrow 11:30pm for half an hour", now),
+        )
+        for (bad in listOf(
+            "RRC meeting with Antony tomorrow 10:30pm for half an hour",   // other time
+            "RRC meeting with Antony tomorrow 11:30pm for an hour",        // other length
+            "RRC meeting with Antony Friday 11:30pm for half an hour",     // other day
+            "tomorrow 11:30pm for half an hour",                           // title gone
+            "Dentist tomorrow 11:30pm for half an hour",                   // title swapped
+        )) assertNull(bad, QuickParse.polishedTitle(raw, bad, now))
+    }
+
+    @Test fun polishExpandsWordsWithoutADate() {
+        assertEquals("Dentist appointment", QuickParse.polishedTitle("dentist apt", "Dentist appointment", now))
+        assertNull(QuickParse.polishedTitle("dentist apt", "Dentist appointment Friday", now))
+    }
+
+    @Test fun polishOutputCleanUp() {
+        assertEquals("Call Mum tomorrow at 5", SmartPolish.clean("\n\"Call Mum tomorrow at 5\"\nSure!"))
+        assertEquals("Dentist appointment Friday 3pm", SmartPolish.clean("dentist apt fri 3pm -> Dentist appointment Friday 3pm"))
+        assertNull(SmartPolish.clean("  \n "))
     }
 }

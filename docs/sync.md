@@ -1,33 +1,87 @@
 # Mac ↔ phone link
 
-Deck on the Mac is the hub: it owns your Reminders, notes, focus timer and deadlines. Deck on the phone sends what you changed and gets a small snapshot back. They talk directly over your Tailscale network. There is no server and no cloud file.
+Deck on the Mac is the hub: it owns your Reminders, notes, focus timer and deadlines. Deck on the phone sends what you changed and gets a snapshot back. They talk through a small **mailbox** on your own home server, reached over HTTPS through Tailscale Funnel. The phone and the Mac don't need Tailscale on, and the Mac doesn't need to be awake: the mailbox holds messages until the other side collects them.
 
-## Transport
-- HTTP/1.1 on TCP port **7419**. The Mac listens with `NWListener`.
-- The Mac accepts a connection only when the remote address is a Tailscale address: `100.64.0.0/10` or `fd7a:115c:a1e0::/48`. Anything else is closed at once.
-- Tailscale (WireGuard) encrypts the link. Each request is also signed, so other devices on your tailnet can't use it either.
+Everything in the mailbox is encrypted on the device that wrote it. The server and anyone on the internet only ever see random-looking bytes and two queue names.
 
-## Pairing
-1. On the Mac, go to Settings → Phone → **Link a phone**. Deck makes a random 32-byte key, keeps it in the Keychain, and shows a QR code (CoreImage `CIQRCodeGenerator`) for:
-   `deck://link?h=<Mac's Tailscale IPv4, 100.x.y.z>&p=7419&k=<key, base64url, no padding>&n=<Mac name, URL-encoded>`
-2. Scan it with the phone's own camera app. Android opens Deck through an intent filter on `deck://link`. You can also paste the same text into Deck on the phone. The phone keeps h, p, k and n in private prefs (backup is off).
-3. **Unlink** on either side deletes the key.
+(Version 1 talked directly to the Mac on TCP 7419 over Tailscale. It is gone; a `deck://link?h=…` link from it is rejected like any bad link.)
 
-The Mac reads its Tailscale IP with `/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4`. If Tailscale is stopped, the Mac shows "Turn on Tailscale", which runs `… Tailscale up`.
+## Keys
 
-## Request
-`POST /v1/sync`, `Content-Type: application/json`, with these headers:
-- `X-Deck-Time`: Unix seconds.
-- `X-Deck-Sig`: lowercase hex of `HMAC-SHA256(key, "<X-Deck-Time>\n<raw body bytes>")`.
+The Mac makes a random 32-byte **link key** `K` when you link a phone. Both devices derive two values from it:
 
-The Mac rejects the request with **401** when the signature is wrong or the time is more than 300 s from its clock. It rejects bodies over 1 MB with **413**.
+- `box` = lowercase hex of the first 16 bytes of `HMAC-SHA256(K, "deck/box/v1")`. It names the mailbox. 32 hex characters.
+- `enc` = `HMAC-SHA256(K, "deck/enc/v1")`, 32 bytes. It is the AES-256-GCM key.
 
-Body:
-```json
-{ "ops": [ { "id": "uuid", "at": 1794907800000, "type": "…", … } ] }
+The **server token** `T` is separate. It comes from the server's setup and only lets you use that server at all, so strangers on the internet can't fill its disk.
+
+## Messages
+
+Each message is a JSON object, UTF-8, then sealed:
+
+```
+plaintext = {"v":1, "id":"<uuid>", "at":<unix ms>, "from":"phone"|"mac", "type":"…", …type fields}
+blob      = nonce (12 random bytes) || AES-256-GCM ciphertext || tag (16 bytes)
+AAD       = UTF-8 "deck/v1/<box>/<to>"     (to = the queue it is posted to: "mac" or "phone")
 ```
 
-Ops are applied in order. The Mac remembers the last 1000 op ids it applied, so it skips an op it has already seen (the phone resends after a failed reply). An op it doesn't understand, or one whose task or deadline is gone, is skipped without error.
+The AAD stops a message for one queue or box from being replayed into another. The receiver:
+- drops a blob that doesn't open (wrong key, tampered, wrong queue);
+- drops a message whose `id` it has seen (each side remembers its last 2000 ids) or whose `at` is more than 14 days old;
+- ignores a `type` it doesn't know.
+
+| type | direction | fields |
+|---|---|---|
+| `ops` | phone → mac | `ops`: the list of ops below. May be empty: a "hello" that asks for a fresh snapshot |
+| `snapshot` | mac → phone | the snapshot below, posted with slot `snapshot` |
+
+Companion messages (stages 2 and 3). Every one is a normal sealed message in the same queues:
+
+| type | direction | fields | receiver does |
+|---|---|---|---|
+| `ops` (extended) | phone → mac | also `phone`: `{"name","battery":0–100,"charging":bool}` on every ops/hello message | Mac shows the phone's name and battery (Settings → Phone, Phone page, menu bar panel) |
+| `notify.post` | phone → mac | `key` (the Android notification key), `app` (package), `appName`, `title`, `text`, `at` (ms) | macOS notification "appName: title" / text, identifier = key: per poll at most the newest 5, and none for one more than 1 hour old. All are kept in the Phone page's Notifications list (last 100). |
+| `notify.remove` | phone → mac | `key` | removes that delivered macOS notification and list entry |
+| `sms.threads` | phone → mac | `threads`: up to 30 most recent `{ "id", "address", "name" (contact name or null), "messages": [ {"id","at","body","out":bool} ] }`, newest 30 messages each, oldest first. Posted with slot `sms`. | Replaces the Mac's copy; an empty `threads` list clears it (no baseline), so turning Texts back on doesn't show old texts as new. Phone page → Messages shows the conversations. A new incoming message (not `out`, newer than what the Mac had) also gets a macOS notification with a Reply field. |
+| `sms.send` | mac → phone | `to` (address), `body`, `id` | The phone sends it with `SmsManager` (multipart if long), then posts a fresh `sms.threads`. On failure it posts `notify.post` with app `com.nav.deck`, title "Text not sent". |
+| `share` | both | `kind`: `text` / `url` / `file`; `text` (for text/url); `name`, `mime`, `data` (base64) for files, raw file at most 6,000,000 bytes | Mac: url → Inbox note line + notification that opens it; text → clipboard + notification; file → written to a hidden temporary name in ~/Downloads, quarantined, then moved to its unique final name (same name rules as backups) + notification that reveals it. Phone: url → notification that opens it; text → clipboard + notification; file → Downloads via MediaStore + notification that opens it. |
+| `clipboard` | both | `text` | Sets the clipboard there and shows a quiet notification "Clipboard from …". |
+| `media` (in snapshot) | mac → phone | snapshot field `media`: `{"title","artist","app","playing":bool,"volume":0–100}` or null | Phone's Mac tab shows a Now playing card. Null unless Deck's Now playing reader is already running on the Mac (the Music tile or Home has been shown): linking alone doesn't start it. |
+| `media.*` ops | phone → mac | ops `media.toggle`, `media.next`, `media.previous`, `media.volume` (`value` 0–100) | `NowPlaying` toggle/next/previous; system output volume. A fresh snapshot follows (the 1 s debounce). |
+| `ring` | mac → phone | none | The phone plays its alarm sound at full alarm volume with a full-screen-intent notification "Your Mac is looking for this phone" and a Stop button, until stopped or 60 s. |
+
+Size: the server takes 8 MiB per message, so the raw file limit is 6,000,000 bytes (base64 + encryption overhead). Bigger files get a plain "Too big to send (max 6 MB)" message on the sending side.
+
+## Mailbox server API
+
+Base URL: `https://homeserver.<tailnet>.ts.net/deck`. The server answers both `/deck/v1/…` and `/v1/…`, so it works whether or not Funnel strips the `/deck` prefix.
+
+Every request carries `Authorization: Bearer <T>`. Wrong or missing → **401** (constant-time compare). `<box>` must match `^[0-9a-f]{32}$` and `<to>` must be `mac` or `phone`, else **404**.
+
+| Request | Does |
+|---|---|
+| `GET /v1/health` | `200 ok`. The Mac's "Test" button uses it. |
+| `POST /v1/box/<box>/<to>` | Body: the raw blob, `application/octet-stream`, at most 8 MiB (else **413**). Optional header `X-Deck-Slot: [a-z]{1,16}`: any message already queued in `<to>` with the same slot is deleted first, so only the newest snapshot waits. Returns `200 {"id":<n>}`; ids rise within a queue. |
+| `GET /v1/box/<box>/<to>?after=<n>&wait=<s>` | Messages with id > n, oldest first, as `200 {"messages":[{"id":n,"body":"<base64 blob>"}]}`. If none, waits up to `wait` seconds (0–50, default 0) for one, then returns the empty list. At most 12 MiB per response; one oversized message is still returned alone. |
+| `DELETE /v1/box/<box>/<to>?upto=<n>` | Deletes messages with id ≤ n. `204`. |
+
+Limits: at most 1000 messages and 512 MiB per queue, 1 GiB across all queues, and at most 16 boxes (a POST over a limit gets **507**). Messages are deleted 14 days after they arrive. Other methods get **405**. The server never logs bodies or box ids.
+
+Running it: one Python file, standard library only, SQLite in `/data`. It runs as the Docker container `deck-mailbox` (non-root, read-only root filesystem), bound to `127.0.0.1:7420` only, and Funnel publishes it: `tailscale funnel --bg --set-path /deck http://127.0.0.1:7420`. The setup script prints the **server link**:
+
+`deck-server://homeserver.<tailnet>.ts.net/deck?t=<T, base64url>`
+
+## Pairing
+
+1. On the Mac, go to Settings → Phone. Paste the server link once; Deck checks it with `/v1/health` and keeps the URL and `T` in the Keychain.
+2. Click **Link a phone**. Deck makes `K`, keeps it in the Keychain, and shows a QR code for:
+   `deck://link?u=<base URL, URL-encoded>&t=<T>&k=<K, base64url, no padding>&n=<Mac name, URL-encoded>`
+3. Scan it with the phone's camera (or paste it into Deck). The phone accepts `u` only when it is `https://` and its host ends in `.ts.net`. A link that arrives from the camera or another app is shown as "Link this phone?" and used only after you tap **Link**. The phone keeps u, t, k and n in private prefs (backup is off).
+4. **Unlink** on either side deletes `K`. The mailbox's leftovers expire after 14 days.
+
+## Ops (phone → Mac)
+
+Ops are applied in order. The Mac remembers the last 1000 op ids it applied, so it skips an op it has already seen. An op it doesn't understand, or one whose task or deadline is gone, is skipped without error.
 
 | type | fields | Mac does |
 |---|---|---|
@@ -41,8 +95,8 @@ Ops are applied in order. The Mac remembers the last 1000 op ids it applied, so 
 
 A deadline's `key` is its `sourceUID` when it has one, otherwise `"<title>|<due as Unix seconds, integer>"`.
 
-## Response
-`200` with this snapshot of the Mac's state after the ops ran:
+## Snapshot (Mac → phone)
+
 ```json
 {
   "at": 1794907800000,
@@ -58,15 +112,50 @@ A deadline's `key` is its `sourceUID` when it has one, otherwise `"<title>|<due 
 - `tasks`: incomplete reminders, at most 50. Those due by the end of the next 7 days come first, then undated ones.
 - `deadlines`: every deadline not done and due within the next 60 days, plus ones done or due in the last 7 days (so the phone's Done list has them). `courseName` is `CourseNames.name(course)`.
 - `inbox`: the last 5 non-empty lines of the Inbox note.
-- `focus`: `endsAt` is null when the timer isn't running or is paused. `remaining` is in seconds.
+- `focus`: `endsAt` is null when the timer isn't running or is paused. `remaining` is in seconds. The phone ignores `endsAt` (it is on the Mac's clock) and counts `remaining` down from when the snapshot arrived.
+
+## Mac behaviour
+- While linked and awake, it long-polls its queue: `GET …/mac?after=0&wait=50`, with a 1 s pause after every poll. The first poll, and the first after an error, uses `wait=0`, so the status is right at once. It keeps no cursor: it deletes what it read (`DELETE …?upto=<highest id read>`), and its list of seen message ids drops any repeat.
+- It answers **every** phone message, including an empty `ops` hello, with a fresh snapshot to `phone` (slot `snapshot`). It also posts one when it (re)connects and when its own state changes (Reminders, deadline and focus-session saves, the Inbox note, the focus timer's running/paused/phase). All of these go through one queue: a post about 1 s after the first trigger, folding later ones in, never two at once. A failed post is not retried; the next change or the phone's next hello (at most 5 min away) brings a fresh one.
+- It skips a `focus.start`, `focus.stop` or `media.*` op more than 60 s old (by the op's `at`), so a start queued on an offline phone doesn't start the timer (or the music) hours later.
+- It keeps the phone's battery, last 100 notifications and texts sealed with its Vault key in `~/Library/Application Support/Deck/phone.sealed`; Unlink deletes it.
+- Settings → Phone shows "Waiting for your phone — scan the code" with the QR code until the first phone message arrives, then "Linked · phone seen <time> ago". A failing poll adds a line saying why.
+- On errors it backs off: 5 s, doubling up to 5 min. It retries at once when the Mac wakes or the network changes.
 
 ## Phone behaviour
-- Changes made on the phone become ops in a local queue file. Tick a task, add a note, change a deadline's status, add a deadline, start or stop focus.
-- The phone syncs when the app opens, about 1 s after any change, from **Update now**, and every 30 min through WorkManager (network required).
-- A successful reply clears the ops it covered and replaces the stored snapshot. After a failure the queue stays, and the screen shows the last snapshot with "Mac not reachable · last synced 12 min ago".
-- Tailscale: before a background sync, if no VPN is up, the phone broadcasts `com.tailscale.ipn.CONNECT_VPN` to `com.tailscale.ipn/.IPNReceiver` and waits up to 20 s. Afterwards it sends `DISCONNECT_VPN`, but only if it was the one that turned Tailscale on.
+- Changes made on the phone become ops in a local queue file. About 1 s after a change, the phone posts every unsent op as one `ops` message to `mac`. A `200` marks them sent (with the send time); otherwise they stay unsent and are resent later (the Mac skips repeats). Sent ops stay drawn on top of the snapshot until one arrives whose `at` is newer than their send time, so a ticked task doesn't flicker back.
+- It also sends an `ops` message, empty if nothing is queued, when it links, when Deck opens or comes back to the front, from **Update now**, and every 5 min from the service. The Mac's answer is the snapshot.
+- **Staying connected:** while linked, a foreground service (type `remoteMessaging`, a silent low-importance "Connected to your Mac" notification) long-polls `…/phone?after=0&wait=50`, with a 1 s pause between polls. It applies the newest snapshot, then `DELETE`s up to the highest id it read; like the Mac it keeps no cursor and drops repeats by message id. It backs off on errors like the Mac does (5 s doubling to 5 min); a failed `DELETE` counts as an error. Linking, a new network and a failed send cut the poll (or the backoff wait) short so the next one starts at once.
+- The Mac tab says "Waiting for your Mac" until the first message from the Mac arrives, then "<Mac name> · updated <time> ago", or the problem when the last request failed.
+- If Android stops that service, the phone still sends and fetches every 15 min through WorkManager (network required), and the service comes back when Deck is opened.
 - When linked, deadlines come from the Mac, including Moodle, custom deadlines and course names. The phone writes them into its own on-phone deadlines calendar for alerts (1 day and 2 h before). Its own Moodle connect is hidden, because the Mac already fetches Moodle.
 
-## Test vector (both sides must match)
-key = bytes 0…31 (base64url `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8`), time `1794907800`, body `{"ops":[]}`
-→ `X-Deck-Sig: 6a0da27f44e8c682ec9a691f34d1543b8e6bed5183e6356c0e2c4c6ac88f3d11`
+## Test vectors (all three sides must match)
+
+key `K` = bytes 0…31 (base64url `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8`)
+
+- `box` = `145e0dce2c533b8b5f1d0b0fde5e860a`
+- `enc` = `5c09a971deef14ec0094c63985492ced7ae04ba6897ac1a4ae90f64701d00ffb`
+- Sealing plaintext `{"v":1,"id":"t","at":0,"from":"phone","type":"ops","ops":[]}` for queue `mac` with nonce = twelve `0x07` bytes gives the blob (base64):
+  `BwcHBwcHBwcHBwcHzHZTbqz8IFhc6MiSfG4URMGTnr141axLN9VpPgfQjQRlPgK2GvJ67BbtKq335IpWITUsnGuIUleJPqDu6fEAXN78wYdHw4YdJrT9Ug==`
+
+## Backups to the home server
+
+Separate from the mailbox: these are **plain files** the user can open on the server. They travel over HTTPS (Funnel) with the same server token `T`. They are not end-to-end encrypted, by the user's choice.
+
+Server folder: `~/Backups/Deck` on the host, mounted at `/backup` in the container. Layout: `<device>/<relative path>`, e.g. `Nord 4/Photos/2026/12/IMG_20261218_101500.jpg`, `Nord 4/Shared/2026-12-18/report.pdf`, `MacBook Pro/Shared/2026-12-18/notes.zip`.
+
+Names: `<device>` is 1–40 characters of letters, digits, space, `_`, `-` or `.` (not starting with `.`). Each path segment is 1–200 characters and at most 250 UTF-8 bytes (room for `.part` in the 255-byte limit), doesn't end in `.part`, has no `/`, `\` or NUL, and isn't `.`/`..` or starting with `.`. At most 8 segments. Anything else gets **400**.
+
+| Request | Does |
+|---|---|
+| `GET /v1/backup/status?device=<d>&path=<p>` | `200 {"state":"done","size":n}` if the final file exists, `{"state":"partial","size":n}` if an upload is in progress (bytes received so far), `{"state":"none","size":0}` otherwise. |
+| `PUT /v1/backup/file?device=<d>&path=<p>&offset=<o>&total=<N>&mtime=<unix ms>` | Body: the next chunk, 1 byte–8 MiB. `offset` must equal the bytes already received for that path, else **409** `{"size":<received>}` so the client resumes from there. The `.part` file keeps `mtime` as its modification time, and resuming needs the same `mtime` (compared in whole seconds), else **409** `{"exists":true}`: another file with this name is half-uploaded. When received = `total`, the `.part` file is renamed to the final name, then its modification time is set to `mtime` and the folder is synced, and the reply is `{"state":"done","size":N}`. Otherwise `{"state":"partial","size":received}`. If a final file already exists: same size and `mtime` → `{"state":"done"}` without writing (dedupe); otherwise → **409** `{"exists":true}`, and the client retries with ` (2)`, ` (3)`… before the extension. `total` is at most 20 GiB. Uploads are refused with **507** when the server's free space would drop under 10 GiB. |
+
+`.part` files not written to for 7 days (by their ctime, since their mtime is the original file's) are deleted by the hourly cleanup. The server never lists or serves backup contents (no download API); the user reads them on the server itself.
+
+Phone:
+- **Back up (Share menu):** "Back up to home server" saves shared files under `Shared/<date>/`. They upload in 8 MiB chunks through a WorkManager job (any network), resume after failures, and show a notification with progress and "Backed up".
+- **Photos automatically:** opt-in. Photos and videos from MediaStore go to `Photos/<yyyy>/<MM>/<file name>`, using DATE_TAKEN, else DATE_ADDED. It runs on Wi-Fi (unmetered) and while charging, as a long-running WorkManager job (foreground type dataSync). Uploads are oldest first, and progress is kept per item so it resumes. Original files are read with ACCESS_MEDIA_LOCATION + `MediaStore.setRequireOriginal`, so location data is kept. A "Back up now" button ignores the charging rule but still needs Wi-Fi.
+
+Mac: "Back up to home server" from the Phone page drop zone and a Finder Service. It uses the same chunked upload in 4 MiB chunks, to `<Mac name>/Shared/<date>/`. A `done` status isn't trusted on size alone: it sends the first chunk and the server answers `done` (same file) or `exists` (next name).

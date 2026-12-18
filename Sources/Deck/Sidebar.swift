@@ -2,8 +2,11 @@ import SwiftUI
 
 enum Place: String, CaseIterable, Identifiable {
     case home = "Home", files = "Files", find = "Find", mac = "Mac", downloads = "Downloads"
-    case plan = "Plan", focus = "Focus", notes = "Notes", inbox = "Inbox"
+    case plan = "Plan", focus = "Focus", notes = "Notes", inbox = "Inbox", phone = "Phone"
+    case settings = "Settings"
     var id: String { rawValue }
+    /// The sidebar's main list; Settings sits apart at the bottom.
+    static let main = allCases.filter { $0 != .settings }
 
     var icon: String {
         switch self {
@@ -16,6 +19,8 @@ enum Place: String, CaseIterable, Identifiable {
         case .focus: "timer"
         case .notes: "note.text"
         case .inbox: "tray"
+        case .phone: "iphone"
+        case .settings: "gearshape"
         }
     }
 }
@@ -57,19 +62,11 @@ struct RootView: View {
     /// Native sidebar column (so the traffic lights sit inside it), drawn in Deck's colours instead of grey and system blue.
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(Place.allCases) { p in
+            ForEach(Place.main) { p in
                 SidebarRow(title: p.rawValue, icon: p.icon, selected: place == p) { place = p }
             }
             Spacer()
-            SettingsLink {
-                HStack(spacing: 10) {
-                    Image(systemName: "gearshape").frame(width: 18)
-                    Text("Settings").font(F.ui(13))
-                }
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .foregroundStyle(C.text2)
-            }
-            .buttonStyle(.plain)
+            SidebarRow(title: Place.settings.rawValue, icon: Place.settings.icon, selected: place == .settings) { place = .settings }
         }
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -90,6 +87,8 @@ struct RootView: View {
         case .focus: FocusView()
         case .notes: NotesView()
         case .inbox: InboxView()
+        case .phone: PhoneView()
+        case .settings: SettingsView()
         }
     }
 }

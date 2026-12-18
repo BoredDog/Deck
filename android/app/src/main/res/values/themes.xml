@@ -1,9 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Platform theme only (no Material library); black from the first frame. -->
-    <style name="Deck" parent="android:Theme.DeviceDefault.NoActionBar">
-        <item name="android:windowBackground">#000000</item>
+    <!-- Platform theme only (no Material library); follows the system light/dark setting from the first frame. -->
+    <style name="Deck" parent="android:Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/deck_bg</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <!-- Invisible: share and clipboard hand-offs that show a toast and close. -->
+    <style name="Deck.Clear" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowAnimationStyle">@null</item>
     </style>
 </resources>

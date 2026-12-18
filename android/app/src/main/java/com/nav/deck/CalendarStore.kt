@@ -14,10 +14,15 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 
-data class Cal(val id: Long, val name: String, val accountType: String) {
+data class Cal(val id: Long, val name: String, val accountType: String, val accountName: String = "") {
     /** Outlook's Android app syncs under a Microsoft account type; Exchange covers the built-in client. */
     val isOutlook get() = accountType.lowercase().let { "outlook" in it || "microsoft" in it || "exchange" in it }
-    val label get() = if (isOutlook) "Outlook" else name
+    /** "Outlook", "Outlook · Birthdays", "Google · boredcat1@gmail.com". */
+    val label get() = when {
+        isOutlook -> if (name == "Calendar") "Outlook" else "Outlook · $name"
+        accountType == "com.google" -> "Google · $name"
+        else -> name
+    }
 }
 
 data class Happening(val title: String, val begin: Instant, val end: Instant, val allDay: Boolean)
@@ -45,8 +50,9 @@ class CalendarStore(private val cr: ContentResolver) {
             "${Calendars.CALENDAR_ACCESS_LEVEL} >= ? AND ${Calendars.VISIBLE} = 1", arrayOf("${Calendars.CAL_ACCESS_CONTRIBUTOR}"), null,
         )?.use { c ->
             while (c.moveToNext()) {
-                if (c.getString(3) == ACCOUNT && c.getString(2) == CalendarContract.ACCOUNT_TYPE_LOCAL) continue
-                out += Cal(c.getLong(0), c.getString(1) ?: "Calendar", c.getString(2) ?: "")
+                // Phone-only calendars (Deck's deadlines, the phone's "local account") never sync anywhere: a trap for quick add.
+                if (c.getString(2) == CalendarContract.ACCOUNT_TYPE_LOCAL) continue
+                out += Cal(c.getLong(0), c.getString(1) ?: "Calendar", c.getString(2) ?: "", c.getString(3) ?: "")
             }
         }
         return out
@@ -75,6 +81,11 @@ class CalendarStore(private val cr: ContentResolver) {
         }
         val uri = cr.insert(Events.CONTENT_URI, v) ?: return false
         remind(cr, Reminders.CONTENT_URI, ContentUris.parseId(uri), if (p.hasTime) REMIND_MINUTES else ALL_DAY_REMIND)
+        // Ask the account (Outlook, Google) to sync now rather than whenever it next gets round to it.
+        runCatching {
+            ContentResolver.requestSync(android.accounts.Account(cal.accountName, cal.accountType), CalendarContract.AUTHORITY,
+                android.os.Bundle().apply { putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true); putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true) })
+        }
         return true
     }
 

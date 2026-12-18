@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Build the dataset, train, and export the document-corner model. Safe to re-run: finished steps are skipped
+# and training resumes where it stopped. Everything lives in ~/deck-train; nothing else is touched.
+#
+# Options (environment variables):
+#   TRAIN_N=30000 VAL_N=2000  dataset size        EPOCHS=80      max epochs (early stop after 15 flat)
+#   TRY_384=0                 also train at 384   INT8=1         also export an INT8 model
+#   NO_DOWNLOAD=0             procedural data only (no public datasets)
+set -euo pipefail
+
+[[ $(id -u) -eq 0 ]] && { echo "Run this as your normal user (home), not root."; exit 1; }
+W="$HOME/deck-train"
+KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TRAIN_N=${TRAIN_N:-30000}; VAL_N=${VAL_N:-2000}; EPOCHS=${EPOCHS:-80}
+TRY_384=${TRY_384:-0}; INT8=${INT8:-1}; NO_DOWNLOAD=${NO_DOWNLOAD:-0}
+mkdir -p "$W/logs"
+cd "$W"
+stop() { echo; echo "STOPPED: $*"; exit 1; }
+need() { command -v "$1" >/dev/null || stop "'$1' is missing. $2"; }
+
+# Keep every cache inside ~/deck-train.
+export XDG_CACHE_HOME="$W/.cache" HF_HOME="$W/.cache/hf" TORCH_HOME="$W/.cache/torch" MPLCONFIGDIR="$W/.cache/mpl" \
+       YOLO_CONFIG_DIR="$W/.cache/yolo" UV_CACHE_DIR="$W/.cache/uv" UV_PYTHON_INSTALL_DIR="$W/python" \
+       PIP_CACHE_DIR="$W/.cache/pip" PYTHONUNBUFFERED=1
+
+on_battery() {
+  if command -v apcaccess >/dev/null && apcaccess -u -p STATUS 2>/dev/null | grep -q ONBATT; then return 0; fi
+  if command -v upsc >/dev/null; then
+    for u in $(upsc -l 2>/dev/null); do upsc "$u" ups.status 2>/dev/null | grep -qw OB && return 0; done
+  fi
+  return 1
+}
+
+preflight() {  # GPU free, cool, on mains power, enough disk
+  need nvidia-smi "Install the NVIDIA driver."
+  need ionice "It is part of util-linux."
+  on_battery && stop "the UPS reports battery power. Wait for mains power."
+  command -v apcaccess >/dev/null || command -v upsc >/dev/null || echo "note: no UPS tool (apcupsd/NUT) found; battery state cannot be checked."
+  local t; t=$(nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits | sort -n | tail -1)
+  (( t < 80 )) || stop "GPU is at ${t} C (needs < 80 C to start). Let it cool and re-run."
+  local apps; apps=$(nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader)
+  [[ -z "$apps" ]] || stop "the GPU is in use:
+$apps
+(Ollama unloads idle models after ~5 minutes, or run 'ollama stop <model>'.) Re-run when it is free."
+  local free_gb; free_gb=$(df -Pk "$W" | awk 'NR==2 {print int($4/1048576)}')
+  (( free_gb >= 40 )) || stop "only ${free_gb} GB free in $W (need about 40 GB)."
+  local pl; pl=$(nvidia-smi --query-gpu=power.limit --format=csv,noheader,nounits | head -1 | cut -d. -f1)
+  if [[ "$pl" =~ ^[0-9]+$ ]] && (( pl > 125 )); then
+    echo "tip: the GPU power limit is ${pl} W. To go easier on the UPS you can cap it (resets at reboot):"
+    echo "       sudo nvidia-smi -pl 120"
+  fi
+  echo "preflight ok: GPU ${t} C, ${free_gb} GB free"
+}
+
+setup_env() {
+  local UV
+  if command -v uv >/dev/null; then UV=uv
+  elif [[ -x "$W/bootstrap/bin/uv" ]]; then UV="$W/bootstrap/bin/uv"
+  else
+    need python3 "Install Python 3."
+    python3 -m venv "$W/bootstrap" 2>/dev/null || stop "python3 cannot make a venv. Install it with: sudo apt install python3-venv  (or install uv)"
+    "$W/bootstrap/bin/pip" install -q uv
+    UV="$W/bootstrap/bin/uv"
+  fi
+  # PyTorch and litert-torch have no reliable Python 3.14 support yet: use a private Python 3.12.
+  [[ -x "$W/venv/bin/python" ]] || "$UV" venv -q -p 3.12 "$W/venv"
+  local want; want=$(sha256sum "$KIT/requirements.txt" | cut -c1-64)
+  if [[ "$(cat "$W/venv/.req" 2>/dev/null)" != "$want" ]]; then
+    echo "installing Python packages (first run: several GB, a few minutes)..."
+    "$UV" pip install -q -p "$W/venv/bin/python" -r "$KIT/requirements.txt"
+    echo "$want" > "$W/venv/.req"
+  fi
+  "$W/venv/bin/python" -c "import torch; assert torch.cuda.is_available(), 'no CUDA'; print('torch', torch.__version__, torch.cuda.get_device_name(0))" \
+    || stop "PyTorch cannot use the GPU (see the error above)."
+}
+
+run_logged() {  # run_logged <logname> <cmd...>; returns the command's exit code
+  local log="$W/logs/$1-$(date +%Y%m%d-%H%M%S).log"; shift
+  echo "log: $log"
+  set +e; "$@" 2>&1 | tee "$log"; local rc=${PIPESTATUS[0]}; set -e
+  return "$rc"
+}
+
+if [[ -f "$W/out/doc_corners_fp16.tflite" || -f "$W/out/doc_corners_fp32.tflite" ]] && [[ -f "$W/out/metrics.json" ]]; then
+  echo "Already finished (delete $W/out to redo the export)."
+else
+  preflight
+  setup_env
+  PY="$W/venv/bin/python"
+  extra=(); [[ "$NO_DOWNLOAD" == 1 ]] && extra+=(--no-download)
+  run_logged dataset nice -n 15 ionice -c3 "$PY" "$KIT/make_dataset.py" --out "$W/data" --cache "$W/cache" \
+    --train "$TRAIN_N" --val "$VAL_N" --workers 8 "${extra[@]}" || stop "dataset build failed (see the log)."
+  preflight  # temperature / battery again before the long part
+  targs=(); [[ "$TRY_384" == 1 ]] && targs+=(--try-384); [[ "$INT8" == 1 ]] && targs+=(--int8)
+  set +e
+  run_logged train nice -n 10 ionice -c2 -n7 "$PY" "$KIT/train.py" --data "$W/data/data.yaml" --epochs "$EPOCHS" \
+    --batch 64 --workers 4 --project "$W/runs" --out "$W/out" "${targs[@]}"
+  rc=$?
+  set -e
+  [[ $rc -eq 3 ]] && stop "$(cat "$W/out/STOPPED" 2>/dev/null) Re-run this script later to resume."
+  [[ $rc -eq 0 ]] || stop "training failed (exit $rc, see the log)."
+fi
+
+f="$W/out/doc_corners_fp16.tflite"; [[ -f "$f" ]] || f="$W/out/doc_corners_fp32.tflite"
+echo
+echo "Model:   $f"
+echo "Details: $W/out/model_card.md and $W/out/metrics.json"
+echo "Copy to the Mac (run this on the Mac):"
+echo "  mkdir -p ~/Downloads/deck-model && scp \"$(whoami)@$(hostname):deck-train/out/*\" ~/Downloads/deck-model/"
