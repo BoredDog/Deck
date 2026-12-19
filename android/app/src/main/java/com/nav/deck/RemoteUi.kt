@@ -36,10 +36,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
-import android.content.Context
-import android.os.VibrationAttributes
-import android.os.VibrationEffect
-import android.os.VibratorManager
+import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -149,7 +147,7 @@ private fun Trackpad(on: Boolean) {
     val view = LocalView.current
     val pad = remember(density) {
         Pad(slop, density) {
-            if (it.optString("type") == "click") Haptic.click(view.context)
+            if (it.optString("type") == "click") Haptic.click(view)
             DirectLink.send(it)
         }
     }
@@ -231,26 +229,21 @@ private fun RemoteKeyboard(on: Boolean) {
 private fun KeyCap(label: String, lit: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val view = LocalView.current
     Box(modifier.clip(CardShape).background(C.card).border(1.dp, if (lit) C.tint else C.outline, CardShape)
-        .tap({ Haptic.tick(view.context); onClick() }), contentAlignment = Alignment.Center) {
+        .tap({ Haptic.tick(view); onClick() }), contentAlignment = Alignment.Center) {
         Txt(label, F.body, color = if (lit) C.tint else C.text, maxLines = 1)
     }
 }
 
-/** Clicks you feel like a MacBook trackpad's: the motor's own short, sharp primitives at full strength, no buzz. */
+/**
+ * Clicks you feel like a MacBook trackpad's. Through the view's own touch feedback: on the Nord (no vibration
+ * primitives) that's OnePlus's tuned, short key waveforms, where a raw VibrationEffect is barely felt.
+ */
 private object Haptic {
-    private val feel = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
-
-    /** Ticks at these strengths, `gap` ms apart. */
-    private fun play(c: Context, vararg scales: Float, gap: Int = 0, fallback: Int) {
-        val v = c.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return
-        val tick = VibrationEffect.Composition.PRIMITIVE_TICK
-        val e = if (v.areAllPrimitivesSupported(tick)) VibrationEffect.startComposition().apply {
-            scales.forEachIndexed { i, s -> addPrimitive(tick, s, if (i == 0) 0 else gap) }
-        }.compose() else VibrationEffect.createPredefined(fallback)
-        v.vibrate(e, feel)
+    /** Press, then release 50 ms later, like the Mac's click. */
+    fun click(v: View) {
+        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        v.postDelayed({ v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY_RELEASE) }, 50)
     }
 
-    /** Press then release, like the Mac's click: a firm tick and a lighter one 35 ms later. */
-    fun click(c: Context) = play(c, 1f, 0.6f, gap = 35, fallback = VibrationEffect.EFFECT_HEAVY_CLICK)
-    fun tick(c: Context) = play(c, 0.5f, fallback = VibrationEffect.EFFECT_TICK)
+    fun tick(v: View) = v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
 }
