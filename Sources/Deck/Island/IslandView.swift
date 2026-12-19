@@ -34,9 +34,10 @@ struct IslandView: View {
 
     @ViewBuilder private var content: some View {
         if let a = island.alert, island.expanded || island.inline != nil {
-            AlertMorph(island: island, alert: a, expanded: island.expanded)
+            // An alert over music: the music goes at once, the alert fades in as the pill finishes growing, and back.
+            AlertMorph(island: island, alert: a, expanded: island.expanded).transition(.late)
         } else if island.alert == nil, case let .music(title, artist, playing) = island.activity {
-            MusicMorph(title: title, artist: artist, playing: playing, expanded: island.expanded)
+            MusicMorph(title: title, artist: artist, playing: playing, expanded: island.expanded).transition(.late)
         } else if island.expanded {
             IslandCard(island: island).padding(IslandGeometry.cardPad).transition(.blurReplace)
         } else if let a = island.alert {
@@ -243,8 +244,8 @@ private struct IslandMeetingCard: View {
     }
 }
 
-/// A message: in the bar it's "name • message" on one line; opened, the same name and message slide into a
-/// notification-style card (app and time above, Reply below) while the shape grows around them.
+/// A message: in the bar it's "icon Sender: message" on one line, the message cut short to fit; opened, the same sender
+/// and message slide into a notification-style card (app and time above, Reply below) while the shape grows around them.
 private struct AlertMorph: View {
     @ObservedObject var island: Island
     let alert: IslandAlert
@@ -254,7 +255,6 @@ private struct AlertMorph: View {
     @FocusState private var typing: Bool
 
     var body: some View {
-        let side = island.inline ?? 0   // both sides as wide as the wider one, so the dot stays centred
         let layout = expanded ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 0))
         layout {
             if expanded {
@@ -265,15 +265,16 @@ private struct AlertMorph: View {
                     Text("now").font(F.ui(11)).foregroundStyle(C.muted)
                 }
                 .frame(height: 14).padding(.bottom, 6).transition(.late)
+            } else {
+                Image(systemName: alert.symbol).font(.system(size: 10)).foregroundStyle(C.lime).frame(width: 12)
+                    .padding(.trailing, 6).transition(.late)
             }
-            Text(alert.title).font(F.ui(12, medium: true)).lineLimit(1)
-                .frame(width: expanded ? nil : side, alignment: expanded ? .leading : .trailing)
-            if !expanded {
-                Circle().fill(C.lime).frame(width: 5, height: 5).padding(.horizontal, IslandGeometry.dotGap - 2.5).transition(.late)
+            Text(alert.title).font(F.ui(12, medium: true)).lineLimit(1).layoutPriority(1)
+            if !expanded, !alert.body.isEmpty {
+                Text(":").font(F.ui(12, medium: true)).padding(.trailing, 4).transition(.late)
             }
             Text(alert.body).font(F.ui(12)).foregroundStyle(C.text2).lineLimit(expanded ? 4 : 1)
                 .fixedSize(horizontal: false, vertical: expanded)
-                .frame(width: expanded ? nil : side, alignment: .leading)
             if expanded, alert.kind == .text, alert.address != nil {
                 HStack(spacing: 6) {
                     if replying {

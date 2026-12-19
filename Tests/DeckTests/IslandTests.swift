@@ -36,16 +36,31 @@ import XCTest
         XCTAssertEqual(q.waiting, [b])
         q.advance(now: now + 1.5)
         XCTAssertEqual(q.current, a, "not expired yet")
-        q.advance(now: now + 2)
-        XCTAssertEqual(q.current, b)
-        XCTAssertEqual(q.until, now + 4)
-        XCTAssertEqual(AlertQueue.seconds(IslandAlert(kind: .text, title: "x", body: String(repeating: "y", count: 400))), 4, "long ones capped")
+        q.advance(now: now + 3)
+        XCTAssertEqual(q.current, b, "a short one stays 3 s")
+        XCTAssertEqual(q.until, now + 6)
+        XCTAssertEqual(AlertQueue.seconds(IslandAlert(kind: .text, title: "x", body: String(repeating: "y", count: 400))), 5, "long ones capped")
         q.advance(now: now + 4, force: true)
         XCTAssertNil(q.current)
         XCTAssertNil(q.until)
         for i in 0..<8 { q.push(IslandAlert(kind: .phone, title: "\(i)"), now: now) }
         XCTAssertEqual(q.waiting.count, AlertQueue.maxWaiting)
         XCTAssertEqual(q.waiting.last?.title, "7", "a burst keeps the newest")
+    }
+
+    func testAlertInBarGrowsPastThePill() {
+        let music = IslandActivity.music(title: "Song", artist: "Band")
+        let pill = IslandGeometry.size(activity: music, alert: nil, expanded: false).width
+        // "Sam: hi" over music: wider than the music pill even though the text is short, so the change shows.
+        XCTAssertEqual(IslandGeometry.inlineWidth(text: 60, activity: music, room: 800), pill + IslandGeometry.grow)
+        // A long message is cut short: at most inlineMax, and never past the free menu bar space.
+        XCTAssertEqual(IslandGeometry.inlineWidth(text: 1000, activity: music, room: 800), IslandGeometry.inlineMax)
+        XCTAssertEqual(IslandGeometry.inlineWidth(text: 300, activity: music, room: 290), 290)
+        XCTAssertEqual(IslandGeometry.inlineWidth(text: 280, activity: music, room: 800), 300, "fits its text plus the edges")
+        // No room to grow past the music pill: it hangs below instead.
+        XCTAssertNil(IslandGeometry.inlineWidth(text: 60, activity: music, room: pill + 10))
+        // From the idle dot it just fits the text.
+        XCTAssertEqual(IslandGeometry.inlineWidth(text: 100, activity: .idle, room: 800), 120)
     }
 
     func testCentredInMenuBar() {
@@ -63,7 +78,7 @@ import XCTest
         XCTAssertEqual(IslandGeometry.frame(CGSize(width: 100, height: 20), screen: left, visible: CGRect(x: -1920, y: 0, width: 1920, height: 1056)).midX, -960)
         XCTAssertLessThanOrEqual(IslandGeometry.size(activity: .music(title: "x", artist: ""), alert: nil, expanded: false).width, 200)
         let alert = IslandAlert(kind: .text, title: "Sam", body: "hi")
-        XCTAssertEqual(IslandGeometry.size(activity: .idle, alert: alert, expanded: false, inline: 80).height, IslandGeometry.pill, "in the bar, not below it")
+        XCTAssertEqual(IslandGeometry.size(activity: .idle, alert: alert, expanded: false, inline: 80), CGSize(width: 80, height: IslandGeometry.pill), "in the bar, not below it")
         XCTAssertEqual(IslandGeometry.size(activity: .idle, alert: alert, expanded: false, inline: nil).height, 44, "no room: hangs below")
         // An opened alert fits its text: one line of message vs. a text with Reply.
         XCTAssertEqual(IslandGeometry.size(activity: .idle, alert: alert, expanded: true, card: IslandGeometry.cardHeight(bodyHeight: 15, reply: false)).height, 84)

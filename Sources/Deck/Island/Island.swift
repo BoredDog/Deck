@@ -77,8 +77,8 @@ struct IslandAlert: Identifiable, Equatable {
 /// One alert on screen at a time; the rest wait their turn.
 struct AlertQueue {
     static let maxWaiting = 5
-    /// 2 s for a short line, up to 4 s for a long one.
-    static func seconds(_ a: IslandAlert) -> TimeInterval { 2 + min(2, Double(a.body.count) / 40) }
+    /// 3 s for a short line, up to 5 s for a long one.
+    static func seconds(_ a: IslandAlert) -> TimeInterval { 3 + min(2, Double(a.body.count) / 40) }
     private(set) var current: IslandAlert?
     private(set) var waiting: [IslandAlert] = []
     private(set) var until: Date?
@@ -119,15 +119,27 @@ enum IslandGeometry {
         frame(CGSize(width: min(screen.width, 760), height: 230), screen: screen, visible: visible)
     }
 
-    static let dotGap: CGFloat = 12, edge: CGFloat = 10, cardWidth: CGFloat = 360, cardPad: CGFloat = 14
+    static let edge: CGFloat = 10, cardWidth: CGFloat = 360, cardPad: CGFloat = 14
+    /// An alert in the bar is at least this much wider than the pill it replaces, so it's plain to see that something
+    /// came in (like the Dynamic Island), and at most `inlineMax` wide.
+    static let grow: CGFloat = 40, inlineMax: CGFloat = 440
+
+    /// The width of an alert in the bar: its one line ("icon Sender: message", `text` wide) plus the edges, at least
+    /// `grow` wider than the current pill, at most `inlineMax` and the free menu bar space (`room`); the message is cut
+    /// short to fit. Nil when the bar has no room to grow: it then hangs below.
+    static func inlineWidth(text: CGFloat, activity: IslandActivity, room: CGFloat) -> CGFloat? {
+        let least = size(activity: activity, alert: nil, expanded: false).width + grow
+        guard room >= least else { return nil }
+        return min(max(ceil(text) + 2 * edge, least), room, inlineMax)
+    }
 
     /// An opened alert's card, fitted to its text like a macOS notification: header, sender, up to 4 lines, Reply.
     static func cardHeight(bodyHeight: CGFloat, reply: Bool) -> CGFloat {
         (2 * cardPad + 14 + 8 + 17 + (bodyHeight > 0 ? 2 + bodyHeight : 0) + (reply ? 10 + 26 : 0)).rounded(.up)
     }
 
-    /// Collapsed pills stay ≤ 200 pt so long app menus keep their room. An alert sits in the bar as
-    /// "name • message" (`inline` = the width of the wider side) or, with no room in the bar, hangs below it.
+    /// Collapsed pills stay ≤ 200 pt so long app menus keep their room. An alert sits in the bar `inline` wide
+    /// (see `inlineWidth`) or, with no room in the bar, hangs below it.
     static func size(activity: IslandActivity, alert: IslandAlert?, expanded: Bool, inline: CGFloat? = nil, card: CGFloat? = nil) -> CGSize {
         if expanded {
             if alert != nil { return CGSize(width: cardWidth, height: card ?? 84) }
@@ -137,7 +149,7 @@ enum IslandGeometry {
         }
         if alert != nil {
             guard let inline else { return CGSize(width: 340, height: 44) }
-            return CGSize(width: 2 * (inline + dotGap + edge), height: pill)
+            return CGSize(width: inline, height: pill)
         }
         switch activity {
         case .idle: return CGSize(width: 28, height: pill)
@@ -160,9 +172,8 @@ enum IslandGeometry {
     /// False while hidden: the view then draws nothing, so its animations stop too.
     @Published private(set) var shown = false
     @Published private(set) var topGap: CGFloat = 2
-    /// Width of each side of an in-bar alert ("name • message"); nil = no room in the bar, so it hangs below.
+    /// Width of an in-bar alert ("icon Sender: message"); nil = no room in the bar, so it hangs below.
     @Published private(set) var inline: CGFloat?
-    @Published private(set) var inlineSides: (left: CGFloat, right: CGFloat) = (0, 0)
     @Published private(set) var card: CGFloat?
     /// Where the black shape is (or is heading), in screen points, top strip included: what hovering is checked against.
     private var shapeRect = CGRect.zero
@@ -346,7 +357,7 @@ enum IslandGeometry {
         if !p.isVisible { p.orderFrontRegardless() }
     }
 
-    /// Fits "name • message" into the free menu bar space around the centre: between the frontmost app's menus
+    /// Fits "icon Sender: message" into the free menu bar space around the centre: between the frontmost app's menus
     /// (known only with Accessibility access; otherwise about 38% of the screen is assumed) and the leftmost status icon.
     private func measureInline() {
         guard let a = alert, let screen = NSScreen.screens.first else { inline = nil; card = nil; return }
@@ -369,14 +380,12 @@ enum IslandGeometry {
                 right = min(right, r.minX)
             }
         }
-        let side = min(mid - left, right - mid) - 8 - IslandGeometry.dotGap - IslandGeometry.edge
         let font = NSFont(name: "Inter", size: 12) ?? .systemFont(ofSize: 12)
         func width(_ t: String, _ f: NSFont) -> CGFloat { ceil((t as NSString).size(withAttributes: [.font: f]).width) }
-        let name = width(a.title, NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask))
-        let message = a.body.isEmpty ? 0 : width(a.body, font)
-        guard side >= 60 else { inline = nil; return }
-        inlineSides = (min(name, side), min(message, side))
-        inline = max(inlineSides.left, inlineSides.right)
+        let bold = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+        // The icon and its gap, the sender, then ": " and the message (as AlertMorph draws them).
+        let line1 = 18 + width(a.title, bold) + (a.body.isEmpty ? 0 : width(":", bold) + 4 + width(a.body, font))
+        inline = IslandGeometry.inlineWidth(text: line1, activity: activity, room: 2 * (min(mid - left, right - mid) - 8))
     }
 
     /// Right edge of the app's last menu title, from Accessibility.
