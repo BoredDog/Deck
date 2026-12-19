@@ -9,7 +9,7 @@ struct PlanEvent: Identifiable, Equatable { let id: String; var title: String; v
 struct PlanTask: Identifiable, Equatable { let id: String; var title: String; var due: Date?; var done: Bool; var hasTime = false }
 
 /// Models this module stores with SwiftData; registered in Store.
-enum PlanModels { static let all: [any PersistentModel.Type] = [Habit.self, WeekReview.self, JournalEntry.self, Deadline.self, ClassSlot.self] }
+enum DeckModels { static let all: [any PersistentModel.Type] = [Activity.self, FocusSession.self, Habit.self, WeekReview.self, JournalEntry.self, Deadline.self, ClassSlot.self] }
 
 @Model final class Habit {
     var name: String

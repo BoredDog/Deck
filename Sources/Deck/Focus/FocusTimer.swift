@@ -3,7 +3,6 @@ import SwiftData
 import AVFoundation
 import UserNotifications
 
-enum FocusModels { static let all: [any PersistentModel.Type] = [] }
 
 /// Settings keys shared by the timer and the Focus screen.
 enum FocusKey {

@@ -3,7 +3,6 @@ import SwiftData
 import Combine
 import UserNotifications
 
-enum InboxModels { static let all: [any PersistentModel.Type] = [] }
 
 /// Called for every new Activity. Shows a system notification, or holds it while you focus (not on a break or paused) unless urgent.
 @MainActor enum Inbox {

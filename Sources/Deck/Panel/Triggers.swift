@@ -37,8 +37,7 @@ struct OptionTapDetector {
 
     private var monitors: [Any] = []
     private var detector = OptionTapDetector()
-    private var cornerSince: Date?
-    private var cornerFired = false
+    private var cornerTask: Task<Void, Never>?   // alive from entering the corner until leaving it, so it fires once per visit
     private var shortcutInstalled = false
 
     private func on(_ key: String, default value: Bool) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? value }
@@ -81,17 +80,11 @@ struct OptionTapDetector {
 
     /// Fires once per visit after the pointer rests in a top-right corner for 250 ms.
     private func pointerMoved() {
-        guard Self.inCorner(NSEvent.mouseLocation) else { cornerSince = nil; cornerFired = false; return }
-        guard cornerSince == nil else { return }
-        let since = Date()
-        cornerSince = since
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            MainActor.assumeIsolated {
-                let t = Triggers.shared
-                guard t.cornerSince == since, !t.cornerFired, Self.inCorner(NSEvent.mouseLocation) else { return }
-                t.cornerFired = true
-                QuickPanel.shared.toggle()
-            }
+        guard Self.inCorner(NSEvent.mouseLocation) else { cornerTask?.cancel(); cornerTask = nil; return }
+        guard cornerTask == nil else { return }
+        cornerTask = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            if !Task.isCancelled, Self.inCorner(NSEvent.mouseLocation) { QuickPanel.shared.toggle() }
         }
     }
 }

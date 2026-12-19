@@ -199,11 +199,14 @@ struct DeadlinesTile: View {
     /// Status for deadlines that are still ahead; submitting moves it to Done.
     private func status(_ d: Deadline) -> Binding<String> {
         Binding(get: { d.progress }, set: { new in
-            if new == "done" {
-                ticked.insert(d.id)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { d.done = true; try? context.save() }
-            } else { d.progress = new; try? context.save() }
+            if new == "done" { markDone(d) } else { d.progress = new; try? context.save() }
         })
+    }
+
+    /// Lets the check show for a moment before the deadline leaves the list.
+    private func markDone(_ d: Deadline) {
+        ticked.insert(d.id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { d.done = true; try? context.save() }
     }
 
     private func doneRow(_ d: Deadline, divider: Bool) -> some View {
@@ -223,11 +226,7 @@ struct DeadlinesTile: View {
         let late = d.due < .now
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Button {
-                    ticked.insert(d.id)
-                    // Let the check show for a moment before it leaves the list.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { d.done = true; try? context.save() }
-                } label: {
+                Button { markDone(d) } label: {
                     Image(systemName: ticked.contains(d.id) ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(ticked.contains(d.id) ? C.lime : C.muted)
                 }

@@ -47,7 +47,7 @@ import Accelerate
     private(set) var chain: TapChain?
     private var chainApps: [App] = []      // apps with their own tap, in tap order
     private var chainOutput: String?       // UID of the speakers the chain plays on
-    private var pendingCheck: DispatchWorkItem?
+    private var pendingCheck: Task<Void, Never>?
     private var watchdog: Timer?
     private var lastCounts = (callbacks: 0, heard: 0)
     private var stuckSeconds = 0              // seconds an app played while Deck heard nothing
@@ -279,20 +279,16 @@ import Accelerate
     /// Device lists change in bursts (AirPods connect in several steps), so wait for them to settle.
     private func devicesChanged() {
         pendingCheck?.cancel()
-        let work = DispatchWorkItem {
-            MainActor.assumeIsolated {
-                let eq = Equalizer.shared
-                guard eq.on else { return }
-                let uids = Set(Self.devices().compactMap(Self.uid))
-                switch Self.deviceAction(playingOn: eq.chainOutput, defaultOutput: Self.defaultOutput().flatMap(Self.uid), devices: uids) {
-                case .keep: break
-                case .rebuild: eq.restart()
-                case .stop: eq.stop(); eq.problem = "No speakers or headphones found. Turn the equalizer on again once they're back."
-                }
+        pendingCheck = Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, on else { return }
+            let uids = Set(Self.devices().compactMap(Self.uid))
+            switch Self.deviceAction(playingOn: chainOutput, defaultOutput: Self.defaultOutput().flatMap(Self.uid), devices: uids) {
+            case .keep: break
+            case .rebuild: restart()
+            case .stop: stop(); problem = "No speakers or headphones found. Turn the equalizer on again once they're back."
             }
         }
-        pendingCheck = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 
     // MARK: Core Audio property helpers

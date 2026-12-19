@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 
     @AppStorage("tidyOn") var on = false { didSet { objectWillChange.send(); on ? start() : stop() } }
     private var source: DispatchSourceFileSystemObject?
-    private var pending: DispatchWorkItem?
+    private var pending: Task<Void, Never>?
 
     var downloads: URL { FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0] }
 
@@ -52,9 +52,10 @@ import UniformTypeIdentifiers
     /// Waits a moment so files that are still arriving can finish.
     private func later(_ seconds: Double) {
         pending?.cancel()
-        let w = DispatchWorkItem { MainActor.assumeIsolated { Tidy.shared.sortNew() } }
-        pending = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: w)
+        pending = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            if !Task.isCancelled { sortNew() }
+        }
     }
 
     private func sortNew() {

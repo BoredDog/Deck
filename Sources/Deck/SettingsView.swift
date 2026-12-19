@@ -141,7 +141,7 @@ struct SettingsView: View {
 
     private func erase() {
         let ctx = Store.context
-        for model in [Activity.self, FocusSession.self] as [any PersistentModel.Type] + PlanModels.all + FocusModels.all + NotesModels.all + InboxModels.all {
+        for model in DeckModels.all {
             try? ctx.delete(model: model)
         }
         try? ctx.save()

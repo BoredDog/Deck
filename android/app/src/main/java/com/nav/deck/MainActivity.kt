@@ -162,9 +162,9 @@ private fun App(resumes: Int, jump: Jump) {
     var stack by rememberSaveable { mutableStateOf("") }
     var focusAdd by remember { mutableIntStateOf(0) }
     LaunchedEffect(jump) { if (jump.n > 0) { tab = jump.tab; stack = jump.stack; if (jump.focusAdd) focusAdd++ } }
-    BackHandler(stack.isNotEmpty()) { stack = stack.substringBeforeLast("\n", "") }
     val push: (String) -> Unit = { stack = if (stack.isEmpty()) it else "$stack\n$it" }
     val back: () -> Unit = { stack = stack.substringBeforeLast("\n", "") }
+    BackHandler(stack.isNotEmpty(), back)
     val go: (Int, String) -> Unit = { t, s -> tab = t; stack = s }
     val pager = rememberPagerState(tab) { tabs.size }
     // The bar drives the pager, and a swipe drives the bar.

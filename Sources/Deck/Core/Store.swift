@@ -33,7 +33,7 @@ import CoreData
 
 @MainActor enum Store {
     static let container: ModelContainer = {
-        let models: [any PersistentModel.Type] = [Activity.self, FocusSession.self] + PlanModels.all + FocusModels.all + NotesModels.all + InboxModels.all
+        let models = DeckModels.all
         let schema = Schema(models)
         let url = Vault.folder.appendingPathComponent("Deck.store")
         copyOldStore(to: url, schema: schema)

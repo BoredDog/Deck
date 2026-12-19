@@ -137,7 +137,7 @@ final class StudyTests: XCTestCase {
             c.mainContext.insert(OldSchema.FocusSession(start: now, minutes: 25))
             try c.mainContext.save()
         }
-        let schema = Schema([Activity.self, FocusSession.self] + PlanModels.all + FocusModels.all + NotesModels.all + InboxModels.all)
+        let schema = Schema(DeckModels.all)
         let c = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url))
         let sessions = try c.mainContext.fetch(FetchDescriptor<FocusSession>())
         XCTAssertEqual(sessions.map(\.minutes), [25])

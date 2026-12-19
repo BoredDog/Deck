@@ -1,7 +1,6 @@
 import SwiftUI
 import SwiftData
 
-enum NotesModels { static let all: [any PersistentModel.Type] = [] }
 
 /// Notes are plain files in ~/Documents/Deck Notes. Private notes are encrypted `.decknote` files.
 enum NoteFiles {
