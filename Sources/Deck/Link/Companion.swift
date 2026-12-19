@@ -104,7 +104,7 @@ import UserNotifications
             for (chat, m) in alerts {
                 post(id: "sms-" + m.id, title: chat.title, body: m.body, info: ["sms": chat.address, "phone": true],
                      sound: true, category: Self.smsCategory)
-                Island.shared.post(IslandAlert(kind: .text, title: chat.title, body: m.body, address: chat.address))
+                Island.shared.post(IslandAlert(kind: .text, title: chat.title, body: m.body, address: chat.address, app: "Messages"))
             }
             chats = kept
             save()
@@ -256,7 +256,7 @@ import UserNotifications
         for n in Self.banners(pending, now: .now) {
             post(id: n.id, title: n.title.isEmpty ? n.app : "\(n.app): \(n.title)", body: n.text, info: ["phone": true], sound: true,
                  category: Self.phoneCategory)
-            Island.shared.post(IslandAlert(kind: .phone, title: n.title.isEmpty ? n.app : "\(n.app) · \(n.title)", body: n.text))
+            Island.shared.post(IslandAlert(kind: .phone, title: n.title.isEmpty ? n.app : n.title, body: n.text, app: n.app))
         }
         pending = []
     }

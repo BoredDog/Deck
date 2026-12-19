@@ -48,6 +48,10 @@ struct IslandAlert: Identifiable, Equatable {
     var title: String
     var body = ""
     var address: String?   // a text's sender, for Reply
+    var app: String?       // the phone app it came from, for the card's header
+
+    /// The card's header: the app, else where it came from.
+    var source: String { app ?? ([.battery, .received, .phone].contains(kind) ? "Phone" : "Deck") }
 
     /// The Settings switch that covers this kind.
     static func setting(_ k: Kind) -> String { k == .battery || k == .received ? "phone" : k.rawValue }
@@ -109,13 +113,18 @@ enum IslandGeometry {
         return CGRect(x: (screen.midX - size.width / 2).rounded(), y: screen.maxY - h, width: size.width, height: h)
     }
 
-    static let dotGap: CGFloat = 12, edge: CGFloat = 10
+    static let dotGap: CGFloat = 12, edge: CGFloat = 10, cardWidth: CGFloat = 360, cardPad: CGFloat = 14
+
+    /// An opened alert's card, fitted to its text like a macOS notification: header, sender, up to 4 lines, Reply.
+    static func cardHeight(bodyHeight: CGFloat, reply: Bool) -> CGFloat {
+        (2 * cardPad + 14 + 8 + 17 + (bodyHeight > 0 ? 2 + bodyHeight : 0) + (reply ? 10 + 26 : 0)).rounded(.up)
+    }
 
     /// Collapsed pills stay ≤ 200 pt so long app menus keep their room. An alert sits in the bar as
     /// "name • message" (`inline` = the width of the wider side) or, with no room in the bar, hangs below it.
-    static func size(activity: IslandActivity, alert: IslandAlert?, expanded: Bool, inline: CGFloat? = nil) -> CGSize {
+    static func size(activity: IslandActivity, alert: IslandAlert?, expanded: Bool, inline: CGFloat? = nil, card: CGFloat? = nil) -> CGSize {
         if expanded {
-            if let alert { return CGSize(width: 380, height: alert.kind == .text ? 150 : 84) }
+            if alert != nil { return CGSize(width: cardWidth, height: card ?? 84) }
             if case .music = activity { return CGSize(width: 360, height: 168) }
             if case .live = activity { return CGSize(width: 360, height: 96) }
             return CGSize(width: 380, height: 132)
@@ -148,6 +157,7 @@ enum IslandGeometry {
     /// Width of each side of an in-bar alert ("name • message"); nil = no room in the bar, so it hangs below.
     @Published private(set) var inline: CGFloat?
     @Published private(set) var inlineSides: (left: CGFloat, right: CGFloat) = (0, 0)
+    @Published private(set) var card: CGFloat?
 
     private var lives: [IslandLive] = []   // newest last
     private var pausedAt: Date?
@@ -321,7 +331,7 @@ enum IslandGeometry {
         let gap = IslandGeometry.topGap(screen: screen.frame, visible: screen.visibleFrame)
         if topGap != gap { topGap = gap }
         guard show else { p.orderOut(nil); return }
-        let target = IslandGeometry.frame(IslandGeometry.size(activity: activity, alert: alert, expanded: expanded, inline: inline),
+        let target = IslandGeometry.frame(IslandGeometry.size(activity: activity, alert: alert, expanded: expanded, inline: inline, card: card),
                                            screen: screen.frame, visible: screen.visibleFrame)
         // The window itself grows and shrinks (top edge and centre fixed) and the pill fills it: one smooth motion,
         // nothing to clip or re-centre. Appearing starts from the small pill.
@@ -337,7 +347,13 @@ enum IslandGeometry {
     /// Fits "name • message" into the free menu bar space around the centre: between the frontmost app's menus
     /// (known only with Accessibility access; otherwise about 38% of the screen is assumed) and the leftmost status icon.
     private func measureInline() {
-        guard let a = alert, let screen = NSScreen.screens.first else { inline = nil; return }
+        guard let a = alert, let screen = NSScreen.screens.first else { inline = nil; card = nil; return }
+        let small = NSFont(name: "Inter", size: 12) ?? .systemFont(ofSize: 12)
+        let line = ceil(small.ascender - small.descender + small.leading)
+        let text = a.body.isEmpty ? 0 : ceil((a.body as NSString).boundingRect(
+            with: CGSize(width: IslandGeometry.cardWidth - 2 * IslandGeometry.cardPad, height: .greatestFiniteMagnitude),
+            options: .usesLineFragmentOrigin, attributes: [.font: small]).height)
+        card = IslandGeometry.cardHeight(bodyHeight: min(text, 4 * line), reply: a.kind == .text && a.address != nil)
         let mid = screen.frame.midX
         var left = screen.frame.minX + screen.frame.width * 0.38, right = screen.frame.maxX
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, AXIsProcessTrusted(),

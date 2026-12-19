@@ -6,7 +6,7 @@ struct IslandView: View {
     @ObservedObject var island: Island
 
     var body: some View {
-        let size = IslandGeometry.size(activity: island.activity, alert: island.alert, expanded: island.expanded, inline: island.inline)
+        let size = IslandGeometry.size(activity: island.activity, alert: island.alert, expanded: island.expanded, inline: island.inline, card: island.card)
         let shape = RoundedRectangle(cornerRadius: min(22, size.height / 2), style: .continuous)
         ZStack {
             if island.shown {
@@ -34,7 +34,7 @@ struct IslandView: View {
 
     @ViewBuilder private var content: some View {
         if island.expanded {
-            IslandCard(island: island).padding(14).transition(.opacity)
+            IslandCard(island: island).padding(IslandGeometry.cardPad).transition(.opacity)
         } else if let a = island.alert {
             if island.inline != nil {
                 InlineAlert(alert: a, sides: island.inlineSides).transition(.opacity)
@@ -204,7 +204,7 @@ private struct IslandCard: View {
     var body: some View {
         Group {
             if let a = island.alert {
-                if a.kind == .text { IslandTextCard(island: island, alert: a) } else { IslandAlertRow(alert: a, lines: 3) }
+                IslandNoticeCard(island: island, alert: a)
             } else {
                 switch island.activity {
                 case .focus: IslandFocusCard()
@@ -310,33 +310,42 @@ private struct IslandMeetingCard: View {
     }
 }
 
-private struct IslandTextCard: View {
+/// An opened alert, laid out like a macOS notification: app and time, sender, message, Reply for texts.
+/// Its height comes from Island.card, measured to fit, so nothing floats in empty space.
+private struct IslandNoticeCard: View {
     @ObservedObject var island: Island
     let alert: IslandAlert
-    @ObservedObject private var companion = Companion.shared
     @State private var reply = ""
     @State private var replying = false
     @FocusState private var typing: Bool
 
     var body: some View {
-        let messages = companion.chats?.first { $0.address == alert.address }?.messages.suffix(3) ?? []
-        VStack(alignment: .leading, spacing: 4) {
-            Text(alert.title).font(F.ui(13, medium: true)).lineLimit(1)
-            if messages.isEmpty { Text(alert.body).font(F.label).lineLimit(3) }
-            ForEach(Array(messages)) { m in
-                Text(m.body).font(F.label).foregroundStyle(m.out ? C.text2 : C.text).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: m.out ? .trailing : .leading)
-            }
-            Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                if replying {
-                    TextField("Text message", text: $reply).deckField().focused($typing).onSubmit(send)
-                    Button("Send", action: send).buttonStyle(.pill).disabled(reply.trimmingCharacters(in: .whitespaces).isEmpty)
-                } else if alert.address != nil {
-                    Button("Reply") { island.startReply(); replying = true; typing = true }.buttonStyle(.pill)
+                Image(systemName: alert.symbol).font(.system(size: 10)).foregroundStyle(C.lime)
+                Text(alert.source).font(F.ui(11, medium: true)).foregroundStyle(C.text2).lineLimit(1)
+                Spacer(minLength: 0)
+                Text("now").font(F.ui(11)).foregroundStyle(C.muted)
+            }
+            .frame(height: 14)
+            Text(alert.title).font(F.ui(13, medium: true)).lineLimit(1).frame(height: 17).padding(.top, 8)
+            if !alert.body.isEmpty {
+                Text(alert.body).font(F.ui(12)).foregroundStyle(C.text2).lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 2)
+            }
+            if alert.kind == .text, alert.address != nil {
+                HStack(spacing: 6) {
+                    if replying {
+                        TextField("Reply", text: $reply).deckField().focused($typing).onSubmit(send)
+                        Button("Send", action: send).buttonStyle(.pill).disabled(reply.trimmingCharacters(in: .whitespaces).isEmpty)
+                    } else {
+                        Button("Reply") { island.startReply(); replying = true; typing = true }.buttonStyle(.pill)
+                    }
                 }
+                .frame(height: 26).padding(.top, 10)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func send() {

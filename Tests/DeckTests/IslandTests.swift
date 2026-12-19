@@ -65,6 +65,10 @@ import XCTest
         let alert = IslandAlert(kind: .text, title: "Sam", body: "hi")
         XCTAssertEqual(IslandGeometry.size(activity: .idle, alert: alert, expanded: false, inline: 80).height, IslandGeometry.pill, "in the bar, not below it")
         XCTAssertEqual(IslandGeometry.size(activity: .idle, alert: alert, expanded: false, inline: nil).height, 44, "no room: hangs below")
+        // An opened alert fits its text: one line of message vs. a text with Reply.
+        XCTAssertEqual(IslandGeometry.size(activity: .idle, alert: alert, expanded: true, card: IslandGeometry.cardHeight(bodyHeight: 15, reply: false)).height, 84)
+        XCTAssertEqual(IslandGeometry.cardHeight(bodyHeight: 15, reply: true), 120)
+        XCTAssertEqual(IslandAlert(kind: .phone, title: "Ananya", app: "WhatsApp").source, "WhatsApp")
         let live = IslandLive(key: "k", app: "Zomato", title: "Arriving in 5 min")
         XCTAssertEqual(IslandActivity.pick(focus: nil, live: live, music: ("Song", "Band"), downloads: [], next: nil, now: now), .live(live))
         XCTAssertEqual(IslandActivity.pick(focus: nil, music: ("Song", "Band"), musicPlaying: false, downloads: [], next: nil, now: now),
