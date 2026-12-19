@@ -55,6 +55,14 @@ struct DeckApp: App {
         }
         .defaultSize(width: 640, height: 560)
 
+        Window("Weather map", id: "weathermap") {
+            WeatherMapView()
+                .environment(\.accent, Accent.named(themeID))
+                .tint(C.lime)
+                .preferredColorScheme(.dark)
+        }
+        .defaultSize(width: 900, height: 620)
+
     }
 }
 
