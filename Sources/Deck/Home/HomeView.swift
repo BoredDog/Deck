@@ -30,31 +30,33 @@ struct HomeView: View {
                 }
                 .frame(height: 56)
             }
+            // Today first (what's next, tasks, deadline), then focus and music, then your devices, then history.
+            // Every row is 170 pt and every tile shows only what fits, so nothing spills into the next row.
             Grid(horizontalSpacing: 8, verticalSpacing: 8) {
                 GridRow {
-                    streakTile.gridCellColumns(1)
-                    focusWeekTile.gridCellColumns(2)
-                    nextUpTile.gridCellColumns(1)
-                }
-                .frame(height: 170)
-                GridRow {
+                    nextUpTile
                     tasksTile.gridCellColumns(2)
                     NextDeadlineTile().onTapGesture { place = .plan }
-                    downloadsTile
                 }
                 .frame(height: 170)
                 GridRow {
-                    heatmapTile.gridCellColumns(2)
-                    macTile
+                    streakTile
+                    focusWeekTile.gridCellColumns(2)
                     musicTile
                 }
                 .frame(height: 170)
                 GridRow {
                     activityTile.gridCellColumns(2)
-                    savedTile
+                    PhoneTile()
+                    macTile
+                }
+                .frame(height: 170)
+                GridRow {
+                    heatmapTile.gridCellColumns(2)
+                    downloadsTile
                     WeatherTile()
                 }
-                .frame(minHeight: 200)
+                .frame(height: 170)
                 if setup.showCard {
                     GridRow { SetupCard().gridCellColumns(4) }.frame(height: 130)
                 }
@@ -157,12 +159,14 @@ struct HomeView: View {
 
     private var tasksTile: some View {
         Tile {
-            TileLabel(text: "Today's tasks")
+            let n = planner.todayTasks.count
+            TileLabel(text: n > 3 ? "Today's tasks · \(n)" : "Today's tasks")
             if planner.todayTasks.isEmpty {
                 Text("All clear for today.").font(F.body).foregroundStyle(C.text2)
             }
-            ForEach(Array(planner.todayTasks.prefix(4).enumerated()), id: \.element.id) { i, t in
-                Row(divider: i < min(planner.todayTasks.count, 4) - 1) {
+            // Three rows fit the 170 pt tile; a fourth pushed it up over the row above.
+            ForEach(Array(planner.todayTasks.prefix(3).enumerated()), id: \.element.id) { i, t in
+                Row(divider: i < min(n, 3) - 1) {
                     Image(systemName: t.done ? "checkmark.circle.fill" : "circle").foregroundStyle(t.done ? C.lime : C.muted)
                     Text(t.title).font(F.body).foregroundStyle(t.done ? C.muted : C.text).lineLimit(1)
                     Spacer()
@@ -170,6 +174,7 @@ struct HomeView: View {
                 }
             }
         }
+        .clipped()
         .onTapGesture { place = .plan }
     }
 
@@ -188,23 +193,6 @@ struct HomeView: View {
             }
         }
         .onTapGesture { place = .downloads }
-    }
-
-    private var savedTile: some View {
-        // Only "Make smaller" results; the originals stay until the user deletes them.
-        let total = activity.filter { $0.kind == "convert" }.reduce(Int64(0)) { $0 + $1.savedBytes }
-        return Tile {
-            TileLabel(text: "Made smaller")
-            if total > 0 {
-                Spacer()
-                BigNumber(text: bytes(total)).foregroundStyle(C.lime)
-                Text("Delete the originals to free the space").font(F.label).foregroundStyle(C.text2)
-            } else {
-                Text("Nothing made smaller yet. Drop files on Files to shrink them.").font(F.body).foregroundStyle(C.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .onTapGesture { place = .files }
     }
 
     /// 12 weeks of focus, blending from the theme color into lime on strong days.
@@ -249,7 +237,7 @@ struct HomeView: View {
     private var musicTile: some View { NowPlayingCard(height: 170) }
 
     private var activityTile: some View {
-        let shown = Array(Self.recentAlerts(activity, openDeadlines: openDeadlines.filter { $0.due > .now }.map(\.title)).prefix(6))
+        let shown = Array(Self.recentAlerts(activity, openDeadlines: openDeadlines.filter { $0.due > .now }.map(\.title)).prefix(3))
         return Tile {
             TileLabel(text: "Recent alerts")
             if shown.isEmpty {
@@ -265,6 +253,7 @@ struct HomeView: View {
                 }
             }
         }
+        .clipped()
         .onTapGesture { place = .inbox }
     }
 
@@ -278,5 +267,36 @@ struct HomeView: View {
             let rest = a.text[colon.upperBound...]
             return openDeadlines.contains { rest.hasPrefix($0 + ",") }
         }
+    }
+}
+
+/// Home's phone tile: battery and the two things you reach for (Ring, Locate), or a way to link one.
+private struct PhoneTile: View {
+    @ObservedObject private var client = MailboxClient.shared
+    @ObservedObject private var companion = Companion.shared
+    @AppStorage("place") private var place = Place.home
+
+    var body: some View {
+        Tile {
+            TileLabel(text: "Phone")
+            Spacer(minLength: 0)
+            if client.linked {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    BigNumber(text: companion.phone.map { "\($0.battery)%" } ?? "–")
+                    if companion.phone?.charging == true {
+                        Image(systemName: "bolt.fill").font(.system(size: 12)).foregroundStyle(C.lime).accessibilityLabel("Charging")
+                    }
+                }
+                Text(companion.phone?.name ?? "Linked").font(F.label).foregroundStyle(C.text2).lineLimit(1)
+                HStack(spacing: 6) {
+                    Button("Ring") { Task { await companion.ring() } }.buttonStyle(.pill)
+                    Button("Locate") { place = .phone; Task { await companion.locate() } }.buttonStyle(.pill)
+                }
+            } else {
+                Text("No phone linked").font(F.body).foregroundStyle(C.text2)
+                Button("Link a phone") { place = .phone }.buttonStyle(.pill)
+            }
+        }
+        .onTapGesture { place = .phone }
     }
 }

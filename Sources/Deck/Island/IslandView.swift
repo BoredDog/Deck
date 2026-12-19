@@ -1,32 +1,33 @@
 import SwiftUI
 import EventKit
 
-/// The pill, its alerts and the card it opens into. Sized by IslandGeometry; the spring animates every size change.
+/// The pill, its alerts and the card it opens into. One black shape springs between sizes inside a fixed, clear
+/// window; the name, message and artwork glide to their new places (`morph`) and everything else blurs in or out.
 struct IslandView: View {
     @ObservedObject var island: Island
+    @Namespace private var ns
 
     var body: some View {
         let size = IslandGeometry.size(activity: island.activity, alert: island.alert, expanded: island.expanded, inline: island.inline, card: island.card)
         let shape = RoundedRectangle(cornerRadius: min(22, size.height / 2), style: .continuous)
-        ZStack {
+        VStack(spacing: 0) {
             if island.shown {
+                // The strip up to the screen edge counts as the pill. Nearly clear: macOS passes the pointer through clear pixels.
+                Color.black.opacity(0.01).frame(width: size.width, height: island.topGap)
                 content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)   // the window animates its size; the pill fills it
+                    .frame(width: size.width, height: size.height)
                     .background(Color.black, in: shape)
                     .overlay(shape.strokeBorder(Color(hex: 0x222222), lineWidth: 1))
                     .clipShape(shape)
                     .contentShape(shape)
                     .onTapGesture { island.expand() }
-                    .padding(.top, island.topGap)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        // The whole window counts as the pill, including the strip above it up to the screen edge. Nearly clear rather
-        // than clear: macOS passes the pointer through fully transparent pixels.
-        .background(Color.black.opacity(0.01))
         .contentShape(Rectangle())
         .onHover { island.hover($0) }
-        .animation(.easeInOut(duration: 0.25), value: island.expanded)   // only the content cross-fades
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(.spring(response: 0.42, dampingFraction: 0.8), value: size)
+        .environment(\.islandNS, ns)
         .onExitCommand { island.collapse() }
         .foregroundStyle(C.text)
         .preferredColorScheme(.dark)
@@ -34,15 +35,15 @@ struct IslandView: View {
 
     @ViewBuilder private var content: some View {
         if island.expanded {
-            IslandCard(island: island).padding(IslandGeometry.cardPad).transition(.opacity)
+            IslandCard(island: island).padding(IslandGeometry.cardPad).transition(.blurReplace)
         } else if let a = island.alert {
             if island.inline != nil {
-                InlineAlert(alert: a, sides: island.inlineSides).transition(.opacity)
+                InlineAlert(alert: a, sides: island.inlineSides).transition(.blurReplace)
             } else {
-                IslandAlertRow(alert: a, lines: 1).padding(.horizontal, 14).transition(.opacity)
+                IslandAlertRow(alert: a, lines: 1).padding(.horizontal, 14).transition(.blurReplace)
             }
         } else {
-            IslandPill(activity: island.activity).padding(.horizontal, 8).transition(.opacity)
+            IslandPill(activity: island.activity).padding(.horizontal, 8).transition(.blurReplace)
         }
     }
 }
@@ -62,8 +63,8 @@ private struct IslandPill: View {
             .overlay(alignment: .bottom) { ProgressLine(value: progress) }
         case let .music(title, _, playing):
             HStack(spacing: 6) {
-                IslandArt(size: 14)
-                Marquee(text: title).opacity(playing ? 1 : 0.6)
+                IslandArt(size: 14).morph("art")
+                Marquee(text: title).opacity(playing ? 1 : 0.6).morph("song")
                 if playing { LevelBars() } else {
                     Button { NowPlaying.shared.playPause() } label: {
                         Image(systemName: "play.fill").font(.system(size: 9)).foregroundStyle(C.lime)
@@ -74,8 +75,8 @@ private struct IslandPill: View {
             }
         case let .live(l):
             HStack(spacing: 6) {
-                Text(l.app).font(F.ui(11, medium: true)).foregroundStyle(C.lime).lineLimit(1).fixedSize()
-                Text(l.title).font(F.ui(11)).lineLimit(1)
+                Text(l.app).font(F.ui(11, medium: true)).foregroundStyle(C.lime).lineLimit(1).fixedSize().morph("app")
+                Text(l.title).font(F.ui(11)).lineLimit(1).morph("title")
                 Spacer(minLength: 0)
             }
             .frame(maxHeight: .infinity)
@@ -134,7 +135,7 @@ private struct LevelBars: View {
     }
 }
 
-/// A title too long for the pill scrolls across once per track, then rests (no endless animation).
+/// A title too long for the pill scrolls back and forth while it is on screen.
 private struct Marquee: View {
     let text: String
     @State private var offset: CGFloat = 0
@@ -149,15 +150,19 @@ private struct Marquee: View {
         }
         .clipped()
         .task(id: "\(text)|\(overflow)") {
+            // A long title keeps scrolling so all of it can be read: rest, glide to the end, rest, glide back.
             offset = 0
             guard overflow > 0 else { return }
             let d = Double(overflow) / 25
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
-            withAnimation(.linear(duration: d)) { offset = -overflow }
-            try? await Task.sleep(for: .seconds(d + 2))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.3)) { offset = 0 }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                withAnimation(.linear(duration: d)) { offset = -overflow }
+                try? await Task.sleep(for: .seconds(d + 1.5))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.5)) { offset = 0 }
+                try? await Task.sleep(for: .seconds(0.5))
+            }
         }
         .accessibilityLabel(text)
     }
@@ -170,10 +175,10 @@ private struct InlineAlert: View {
     var body: some View {
         HStack(spacing: 0) {
             Text(alert.title).font(F.ui(11, medium: true)).lineLimit(1).truncationMode(.tail)
-                .frame(width: sides.left, alignment: .trailing).frame(maxWidth: .infinity, alignment: .trailing)
-            Circle().fill(C.lime).frame(width: 5, height: 5).padding(.horizontal, IslandGeometry.dotGap - 2.5)
+                .frame(width: sides.left, alignment: .trailing).morph("title").frame(maxWidth: .infinity, alignment: .trailing)
+            Circle().fill(C.lime).frame(width: 5, height: 5).morph("icon").padding(.horizontal, IslandGeometry.dotGap - 2.5)
             Text(alert.body).font(F.ui(11)).foregroundStyle(C.text2).lineLimit(1).truncationMode(.tail)
-                .frame(width: sides.right, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: sides.right, alignment: .leading).morph("body").frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, IslandGeometry.edge)
         .frame(maxHeight: .infinity)
@@ -186,10 +191,10 @@ private struct IslandAlertRow: View {
     let lines: Int
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: alert.symbol).font(.system(size: 13)).foregroundStyle(C.lime).frame(width: 18)
+            Image(systemName: alert.symbol).font(.system(size: 13)).foregroundStyle(C.lime).frame(width: 18).morph("icon")
             VStack(alignment: .leading, spacing: 2) {
-                Text(alert.title).font(F.ui(12, medium: true)).lineLimit(lines)
-                if !alert.body.isEmpty { Text(alert.body).font(F.label).foregroundStyle(C.text2).lineLimit(lines) }
+                Text(alert.title).font(F.ui(12, medium: true)).lineLimit(lines).morph("title")
+                if !alert.body.isEmpty { Text(alert.body).font(F.label).foregroundStyle(C.text2).lineLimit(lines).morph("body") }
             }
             Spacer(minLength: 0)
         }
@@ -211,8 +216,8 @@ private struct IslandCard: View {
                 case .music: IslandMusicCard()
                 case let .live(l):
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(l.app).font(F.label).foregroundStyle(C.lime)
-                        Text(l.title).font(F.ui(13, medium: true)).lineLimit(1)
+                        Text(l.app).font(F.label).foregroundStyle(C.lime).morph("app")
+                        Text(l.title).font(F.ui(13, medium: true)).lineLimit(1).morph("title")
                         if !l.text.isEmpty { Text(l.text).font(F.label).foregroundStyle(C.text2).lineLimit(1) }
                         if let p = l.progress { Bar4(value: p) }
                     }
@@ -258,9 +263,9 @@ private struct IslandMusicCard: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
-                IslandArt(size: 48)
+                IslandArt(size: 48).morph("art")
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(music.title ?? "Nothing playing").font(F.ui(13, medium: true)).lineLimit(1)
+                    Text(music.title ?? "Nothing playing").font(F.ui(13, medium: true)).lineLimit(1).morph("song")
                     Text(music.artist ?? "").font(F.label).foregroundStyle(C.text2).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -322,16 +327,16 @@ private struct IslandNoticeCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: alert.symbol).font(.system(size: 10)).foregroundStyle(C.lime)
+                Image(systemName: alert.symbol).font(.system(size: 10)).foregroundStyle(C.lime).morph("icon")
                 Text(alert.source).font(F.ui(11, medium: true)).foregroundStyle(C.text2).lineLimit(1)
                 Spacer(minLength: 0)
                 Text("now").font(F.ui(11)).foregroundStyle(C.muted)
             }
             .frame(height: 14)
-            Text(alert.title).font(F.ui(13, medium: true)).lineLimit(1).frame(height: 17).padding(.top, 8)
+            Text(alert.title).font(F.ui(13, medium: true)).lineLimit(1).frame(height: 17).morph("title").padding(.top, 8)
             if !alert.body.isEmpty {
                 Text(alert.body).font(F.ui(12)).foregroundStyle(C.text2).lineLimit(4)
-                    .fixedSize(horizontal: false, vertical: true).padding(.top, 2)
+                    .fixedSize(horizontal: false, vertical: true).morph("body").padding(.top, 2)
             }
             if alert.kind == .text, alert.address != nil {
                 HStack(spacing: 6) {
@@ -399,4 +404,26 @@ struct IslandSettings: View {
         .onChange(of: fullScreen) { Island.shared.apply() }
         .onChange(of: idle) { Island.shared.apply() }
     }
+}
+
+/// Shared-element ids so the same text or artwork glides between the pill and the card instead of fading out and back in.
+private struct IslandNSKey: EnvironmentKey { static let defaultValue: Namespace.ID? = nil }
+
+extension EnvironmentValues {
+    fileprivate var islandNS: Namespace.ID? {
+        get { self[IslandNSKey.self] }
+        set { self[IslandNSKey.self] = newValue }
+    }
+}
+
+private struct Morph: ViewModifier {
+    let id: String
+    @Environment(\.islandNS) private var ns
+    func body(content: Content) -> some View {
+        if let ns { content.matchedGeometryEffect(id: id, in: ns) } else { content }
+    }
+}
+
+extension View {
+    fileprivate func morph(_ id: String) -> some View { modifier(Morph(id: id)) }
 }

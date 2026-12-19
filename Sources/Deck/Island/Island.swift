@@ -113,6 +113,12 @@ enum IslandGeometry {
         return CGRect(x: (screen.midX - size.width / 2).rounded(), y: screen.maxY - h, width: size.width, height: h)
     }
 
+    /// The window never changes size: it's big enough for any card, and SwiftUI springs the black shape inside it
+    /// (like the Dynamic Island) so text and artwork can glide to their new places. Its clear parts let clicks through.
+    static func window(screen: CGRect, visible: CGRect) -> CGRect {
+        frame(CGSize(width: min(screen.width, 760), height: 230), screen: screen, visible: visible)
+    }
+
     static let dotGap: CGFloat = 12, edge: CGFloat = 10, cardWidth: CGFloat = 360, cardPad: CGFloat = 14
 
     /// An opened alert's card, fitted to its text like a macOS notification: header, sender, up to 4 lines, Reply.
@@ -158,6 +164,8 @@ enum IslandGeometry {
     @Published private(set) var inline: CGFloat?
     @Published private(set) var inlineSides: (left: CGFloat, right: CGFloat) = (0, 0)
     @Published private(set) var card: CGFloat?
+    /// Where the black shape is (or is heading), in screen points, top strip included: what hovering is checked against.
+    private var shapeRect = CGRect.zero
 
     private var lives: [IslandLive] = []   // newest last
     private var pausedAt: Date?
@@ -283,12 +291,12 @@ enum IslandGeometry {
         if !inside, panel?.allowKey == true { return }   // typing a reply: stay open until it's sent or Escape
         hoverTask = Task {
             try? await Task.sleep(for: .milliseconds(inside ? 350 : 400))
-            guard !Task.isCancelled, let p = panel else { return }
+            guard !Task.isCancelled, panel != nil else { return }
             if inside {
-                if p.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) { expand() }   // the top edge counts
+                if shapeRect.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) { expand() }   // the top edge counts
                 return
             }
-            while p.frame.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation) {
+            while shapeRect.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation) {
                 try? await Task.sleep(for: .milliseconds(150))
                 if Task.isCancelled { return }
             }
@@ -331,17 +339,11 @@ enum IslandGeometry {
         let gap = IslandGeometry.topGap(screen: screen.frame, visible: screen.visibleFrame)
         if topGap != gap { topGap = gap }
         guard show else { p.orderOut(nil); return }
-        let target = IslandGeometry.frame(IslandGeometry.size(activity: activity, alert: alert, expanded: expanded, inline: inline, card: card),
-                                           screen: screen.frame, visible: screen.visibleFrame)
-        // The window itself grows and shrinks (top edge and centre fixed) and the pill fills it: one smooth motion,
-        // nothing to clip or re-centre. Appearing starts from the small pill.
-        if !p.isVisible { p.setFrame(target, display: false); p.orderFrontRegardless(); return }
-        let growing = target.width * target.height > p.frame.width * p.frame.height
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = growing ? 0.42 : 0.3
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)   // gentle start, long soft settle
-            p.animator().setFrame(target, display: true)
-        }
+        shapeRect = IslandGeometry.frame(IslandGeometry.size(activity: activity, alert: alert, expanded: expanded, inline: inline, card: card),
+                                         screen: screen.frame, visible: screen.visibleFrame)
+        let host = IslandGeometry.window(screen: screen.frame, visible: screen.visibleFrame)
+        if p.frame != host { p.setFrame(host, display: true) }
+        if !p.isVisible { p.orderFrontRegardless() }
     }
 
     /// Fits "name • message" into the free menu bar space around the centre: between the frontmost app's menus
