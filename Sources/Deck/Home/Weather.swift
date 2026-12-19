@@ -16,7 +16,8 @@ import CoreLocation
 
     private let location = CLLocationManager()
     private var timer: Timer?
-    private var coords: (Double, Double)?
+    /// The rounded area the forecast is for; the weather map starts here.
+    @Published private(set) var coords: (Double, Double)?
 
     override init() {
         super.init()
@@ -129,10 +130,15 @@ import CoreLocation
 struct WeatherTile: View {
     @ObservedObject private var weather = Weather.shared
     @Environment(\.accent) private var accent
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Tile {
-            TileLabel(text: "Weather")
+            HStack {
+                TileLabel(text: "Weather")
+                Spacer()
+                if weather.enabled { Image(systemName: "map").font(.system(size: 11)).foregroundStyle(C.text2) }
+            }
             if !weather.enabled {
                 Spacer()
                 Text("Off. Turn it on in Settings.").font(F.label).foregroundStyle(C.text2)
@@ -157,6 +163,14 @@ struct WeatherTile: View {
                 Text(weather.message.isEmpty ? "Loading…" : weather.message).font(F.label).foregroundStyle(C.text2)
             }
         }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard weather.enabled else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: "weathermap")
+        }
+        .accessibilityAddTraits(weather.enabled ? .isButton : [])
+        .accessibilityHint(weather.enabled ? "Opens the weather map" : "")
     }
 }
 
