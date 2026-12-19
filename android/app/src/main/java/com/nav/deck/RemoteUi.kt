@@ -35,6 +35,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import android.view.HapticFeedbackConstants
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -141,7 +143,15 @@ private fun Trackpad(on: Boolean) {
     val slop = with(LocalDensity.current) { 10.dp.toPx() }
     val prefs = Phone.prefs(LocalContext.current)
     var speed by remember { mutableFloatStateOf(prefs.getFloat("padSpeed", 1.5f)) }
-    val pad = remember(density) { Pad(slop, density) { DirectLink.send(it) } }
+    val view = LocalView.current
+    val pad = remember(density) {
+        Pad(slop, density) {
+            // A click you can feel, like a MacBook trackpad: crisp for a click, firmer for a right click.
+            if (it.optString("type") == "click") view.performHapticFeedback(
+                if (it.optString("button") == "right") HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CONTEXT_CLICK)
+            DirectLink.send(it)
+        }
+    }
     pad.speed = speed
     Column(Modifier.fillMaxSize()) {
     Section {
@@ -218,7 +228,9 @@ private fun RemoteKeyboard(on: Boolean) {
 
 @Composable
 private fun KeyCap(label: String, lit: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    Box(modifier.clip(CardShape).background(C.card).border(1.dp, if (lit) C.tint else C.outline, CardShape).tap(onClick), contentAlignment = Alignment.Center) {
+    val view = LocalView.current
+    Box(modifier.clip(CardShape).background(C.card).border(1.dp, if (lit) C.tint else C.outline, CardShape)
+        .tap({ view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); onClick() }), contentAlignment = Alignment.Center) {
         Txt(label, F.body, color = if (lit) C.tint else C.text, maxLines = 1)
     }
 }
