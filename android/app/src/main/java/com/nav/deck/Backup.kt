@@ -307,22 +307,35 @@ object Backup {
     /** Whether a photo is already backed up. */
     private fun isDone(c: Context): (MediaItem) -> Boolean = if (somePhotos(c)) picked(c).let { p -> { m -> key(m) in p } } else checkpoint(c)::covers
 
-    /** Every photo and video Deck can see on the phone and SD card, oldest first. One query per collection. */
-    fun scan(c: Context): List<MediaItem> {
+    /** Every photo and video Deck can see on the phone and SD card, oldest first, minus skipped albums. One query per collection. */
+    fun scan(c: Context): List<MediaItem> = skipped(c).let { skip -> BackupPlan.order(everything(c).filter { it.album !in skip }) }
+
+    private fun everything(c: Context): List<MediaItem> {
         val cols = arrayOf(
             MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.DATE_TAKEN,
             MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.BUCKET_ID, MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
         )
         fun read(uri: Uri, video: Boolean) = c.contentResolver.query(uri, cols, null, null, null)?.use { cur ->
             buildList {
                 while (cur.moveToNext()) {
                     val id = cur.getLong(0)
-                    add(MediaItem(id, video, cur.getLong(1), cur.getLong(2), cur.getLong(3), cur.getLong(4), cur.getString(5) ?: "$id"))
+                    add(MediaItem(id, video, cur.getLong(1), cur.getLong(2), cur.getLong(3), cur.getLong(4), cur.getString(5) ?: "$id",
+                        cur.getString(6) ?: "", cur.getString(7) ?: "Other"))
                 }
             }
         }.orEmpty()
-        return BackupPlan.order(read(media(false), false) + read(media(true), true))
+        return read(media(false), false) + read(media(true), true)
     }
+
+    // shortcut: an album un-skipped later only backs up photos newer than the checkpoint; resetting it would re-check every file on the server.
+    fun skipped(c: Context): Set<String> = prefs(c).getStringSet("backupSkip", null).orEmpty()
+    fun setSkipped(c: Context, album: String, skip: Boolean) =
+        prefs(c).edit().putStringSet("backupSkip", if (skip) skipped(c) + album else skipped(c) - album).apply()
+
+    /** The phone's albums, biggest first: id, name and how many photos and videos are in it. */
+    fun albums(c: Context): List<Triple<String, String, Int>> =
+        everything(c).groupBy { it.album }.map { (id, items) -> Triple(id, items.first().albumName, items.size) }.sortedByDescending { it.third }
 
     private fun media(video: Boolean) =
         if (video) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL) else MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)

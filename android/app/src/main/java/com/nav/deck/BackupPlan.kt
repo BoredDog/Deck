@@ -13,7 +13,10 @@ import java.time.ZoneId
 import java.util.Locale
 
 /** One photo or video from MediaStore. `added` and `modified` are Unix seconds, `taken` is ms (0 when unknown). */
-data class MediaItem(val id: Long, val video: Boolean, val added: Long, val taken: Long, val modified: Long, val size: Long, val name: String)
+data class MediaItem(
+    val id: Long, val video: Boolean, val added: Long, val taken: Long, val modified: Long, val size: Long, val name: String,
+    val album: String = "", val albumName: String = "",
+)
 
 /**
  * The last photo fully backed up. Photos go oldest first by DATE_ADDED, then images before videos (their _IDs are separate

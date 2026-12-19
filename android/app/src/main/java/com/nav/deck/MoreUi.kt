@@ -58,7 +58,8 @@ fun MoreTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Uni
         "apps" -> return ChooseAppsPage(back)
         "liveApps" -> return ChooseAppsPage(back, live = true)
         "sound", "keepRunning", "diagnostics" -> return SoundTab(resumes, page.takeIf { it != "sound" }, push, back)
-        "backup" -> return PushedScreen("Home server backup", back) { BackupSection(resumes) }
+        "backup" -> return PushedScreen("Home server backup", back) { BackupSection(resumes, push) }
+        "backupAlbums" -> return BackupAlbumsPage(back)
         "polish" -> return SmartPolishPage(back)
         "setup" -> return SetupPage(resumes, push, back)
         "about" -> return AboutPage(back)
@@ -324,7 +325,7 @@ private fun PhoneSection(resumes: Int, push: (String) -> Unit) {
 
 /** Photos and videos to the home server, as plain files. Explains itself before Android asks for the photos. */
 @Composable
-private fun BackupSection(resumes: Int) {
+private fun BackupSection(resumes: Int, push: (String) -> Unit) {
     val ctx = LocalContext.current
     var on by remember { mutableStateOf(Backup.photosOn(ctx)) }
     var all by remember { mutableStateOf(Backup.allPhotos(ctx)) }
@@ -365,6 +366,8 @@ private fun BackupSection(resumes: Int) {
             val waiting = running == null && problem == null && t != null && t.done < t.total
             ListRow(line, subtitle = if (waiting) "Waiting for Wi-Fi and charging" else null, titleColor = if (problem != null) C.warn else C.text)
             if (problem == null && t != null && t.total > 0 && t.done < t.total) DotProgress(t.done.toFloat() / t.total, "Backup progress")
+            val skipped = Backup.skipped(ctx).size
+            ChevronRow("Albums", if (skipped == 0) "All" else "$skipped skipped") { push("backupAlbums") }
             if (some) ActionRow("Deck can only see some photos — Allow all") { ask.launch(Backup.photoPermissions) }
             ActionRow("Back up now", enabled = running == null) { said = if (Backup.now(ctx)) "Backing up" else "Waiting for a connection" }
         }
@@ -494,5 +497,29 @@ private fun FindSection(resumes: Int, push: (String) -> Unit) {
     }
     Section("Live on Mac", "Deliveries, rides and timers show on your Mac's Island while they run. Needs notification access (Notifications on Mac).") {
         ChevronRow("Live apps", "${Phone.liveApps(ctx).size}") { push("liveApps") }
+    }
+}
+
+/** Albums to back up; a switched-off album never leaves the phone. */
+@Composable
+private fun BackupAlbumsPage(back: () -> Unit) {
+    val ctx = LocalContext.current
+    var albums by remember { mutableStateOf<List<Triple<String, String, Int>>?>(null) }
+    var skip by remember { mutableStateOf(Backup.skipped(ctx)) }
+    LaunchedEffect(Unit) { albums = withContext(Dispatchers.IO) { runCatching { Backup.albums(ctx) }.getOrDefault(emptyList()) } }
+    PushedScreen("Albums", back) {
+        Section(footer = "Photos already on the server stay there.") {
+            val list = albums
+            when {
+                list == null -> GreyRow("Counting…")
+                list.isEmpty() -> EmptyRow("No albums.")
+                else -> list.forEach { (id, name, count) ->
+                    ToggleRow(name, "%,d".format(count), id !in skip) {
+                        Backup.setSkipped(ctx, id, id !in skip)
+                        skip = Backup.skipped(ctx)
+                    }
+                }
+            }
+        }
     }
 }
