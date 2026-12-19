@@ -129,6 +129,8 @@ object Sync {
     /** `toggle`, `next` or `previous`. */
     fun media(action: String) = op("media.$action")
     fun volume(value: Int) = op("media.volume", "value" to value)
+    /** `next`, `previous`, `start` or `end`: the slides remote. */
+    fun slides(action: String) = op("slides.$action")
     /** `id` null with a `local` id for a note made on the phone; `base` is the note's `modified` when you started editing. */
     fun noteSave(id: String?, local: String?, folder: String, title: String, body: String, base: Long) =
         op("note.save", "noteId" to id, "local" to local, "folder" to folder, "title" to title, "body" to body, "base" to base)
@@ -145,9 +147,9 @@ object Sync {
     /** Not yet taken by the Mac, and not held back (`after`, so Undo has time to take it back first). */
     fun unsent(queue: List<JSONObject>, now: Long = System.currentTimeMillis()) = queue.filter { !it.has("sent") && it.optLong("after") <= now && !stale(it, now) }
 
-    /** A focus or music command that couldn't go out for 10 minutes: too late to be what you want now. */
+    /** A focus, music or slides command that couldn't go out for 10 minutes: too late to be what you want now. */
     fun stale(o: JSONObject, now: Long = System.currentTimeMillis()) =
-        o.optString("type").let { it.startsWith("focus.") || it.startsWith("media.") } && now - o.optLong("at", now) > 600_000
+        o.optString("type").let { it.startsWith("focus.") || it.startsWith("media.") || it.startsWith("slides.") } && now - o.optLong("at", now) > 600_000
 
     /** After the Mac took `sent`: those ops are stamped with when they went out, and stay on screen until [shown] drops them. */
     fun sent(queue: List<JSONObject>, sent: List<JSONObject>, at: Long): List<JSONObject> {

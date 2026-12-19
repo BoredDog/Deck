@@ -102,13 +102,15 @@ enum Link {
         case focusStop
         case mediaToggle, mediaNext, mediaPrevious
         case mediaVolume(Int)
+        /// `next`, `previous`, `start` or `end` (the phone as a remote).
+        case slides(String)
         case noteSave(id: String?, local: String?, title: String, body: String, base: Int64)
         case noteDelete(id: String?, local: String?, base: Int64)
 
         /// Only worth running right away: a late one would surprise you.
         var live: Bool {
             switch self {
-            case .focusStart, .focusStop, .mediaToggle, .mediaNext, .mediaPrevious, .mediaVolume: true
+            case .focusStart, .focusStop, .mediaToggle, .mediaNext, .mediaPrevious, .mediaVolume, .slides: true
             default: false
             }
         }
@@ -146,6 +148,7 @@ enum Link {
             case "media.next": op = .mediaNext
             case "media.previous": op = .mediaPrevious
             case "media.volume": op = (try? c?.decodeIfPresent(Int.self, forKey: .value)).map { .mediaVolume(min(max($0, 0), 100)) }
+            case "slides.next", "slides.previous", "slides.start", "slides.end": op = s(.type).map { .slides(String($0.dropFirst(7))) }
             case "note.save":
                 guard let body = s(.body) else { op = nil; return }
                 op = .noteSave(id: s(.noteId), local: s(.local), title: s(.title) ?? "", body: body, base: base)
@@ -201,6 +204,7 @@ enum Link {
         case .mediaNext: NowPlaying.shared.next()
         case .mediaPrevious: NowPlaying.shared.previous()
         case .mediaVolume(let v): SystemVolume.set(v)
+        case .slides(let action): RemoteInput.slides(action)
         case .noteSave(let id, let local, let title, let body, let base): PhoneNotes.save(id: id, local: local, title: title, body: body, base: base)
         case .noteDelete(let id, let local, let base): PhoneNotes.delete(id: id, local: local, base: base)
         }

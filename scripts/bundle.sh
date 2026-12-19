@@ -63,6 +63,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSAudioCaptureUsageDescription</key><string>Deck's equalizer needs to hear your Mac's sound to adjust it. Audio is never recorded or saved.</string>
   <key>NSRemindersUsageDescription</key><string>Deck shows your tasks and lets you check them off. Nothing leaves your Mac.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSLocalNetworkUsageDescription</key><string>Your phone finds this Mac on your Wi-Fi to use it as a remote. Only your linked phone can connect.</string>
+  <key>NSBonjourServices</key><array><string>_deckdrop._tcp</string></array>
   <key>NSServices</key>
   <array>
     <dict>

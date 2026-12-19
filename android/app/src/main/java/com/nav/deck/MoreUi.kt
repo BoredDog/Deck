@@ -61,6 +61,7 @@ fun MoreTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Uni
         "backup" -> return PushedScreen("Home server backup", back) { BackupSection(resumes, push) }
         "backupAlbums" -> return BackupAlbumsPage(back)
         "polish" -> return SmartPolishPage(back)
+        "remote" -> return RemotePage(back)
         "setup" -> return SetupPage(resumes, push, back)
         "about" -> return AboutPage(back)
     }
@@ -83,6 +84,7 @@ fun MoreTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Uni
                 heard == null -> "Waiting"
                 else -> "Linked"
             }, if (linked && LinkSync.problem != null) C.warn else C.text2) { push("mac") }
+            if (linked) ChevronRow("Remote") { push("remote") }
             ChevronRow("Sound", if (sound) "On" else "Off") { push("sound") }
             ChevronRow("Home server backup", if (Backup.photosOn(ctx)) "On" else "Off") { push("backup") }
             ChevronRow("Smart polish", when { SmartPolish.ready(ctx) -> "On"; SmartPolish.isOn(ctx) -> "Not set up"; else -> "Off" }) { push("polish") }
@@ -252,7 +254,7 @@ private fun NowPlayingSection(m: Media) {
 
 /** A centred media glyph (previous, play, pause, next) drawn as a vector, 48dp tall. */
 @Composable
-private fun MediaKey(kind: String, label: String, modifier: Modifier, onClick: () -> Unit) {
+fun MediaKey(kind: String, label: String, modifier: Modifier, onClick: () -> Unit) {
     val tint = C.tint
     Box(modifier.tap(onClick, dim = true).height(48.dp).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(20.dp)) {

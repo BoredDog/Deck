@@ -48,6 +48,7 @@ Companion messages (stages 2 and 3). Every one is a normal sealed message in the
 | `clipboard` | both | `text` | Sets the clipboard there and shows a quiet notification "Clipboard from …". |
 | `media` (in snapshot) | mac → phone | snapshot field `media`: `{"title","artist","app","playing":bool,"volume":0–100}` or null | The phone's More › Your Mac shows a Now playing card. Null unless Deck's Now playing reader is already running on the Mac (the Music tile or Home has been shown): linking alone doesn't start it. |
 | `media.*` ops | phone → mac | ops `media.toggle`, `media.next`, `media.previous`, `media.volume` (`value` 0–100) | `NowPlaying` toggle/next/previous; system output volume. A fresh snapshot follows (the 1 s debounce). |
+| `slides.*` ops | phone → mac | ops `slides.next`, `slides.previous`, `slides.start`, `slides.end` | Key presses in the app in front: → and ←; Esc to end; to start, ⌥⌘P in Keynote, ⇧⌘↩ in PowerPoint, ⌘↩ anywhere else (Google Slides). Needs Accessibility on the Mac. Like `media.*`, not run when over 10 minutes old. |
 | `ring` | mac → phone | none | The phone plays its alarm sound at full alarm volume with a full-screen-intent notification "Your Mac is looking for this phone" and a Stop button, until stopped or 60 s. |
 | `notify.dismiss` | mac → phone | `key`, or `keys` (a list) | A phone notification was dismissed on the Mac (its banner closed, or the Phone page's list cleared). The phone cancels it through its notification listener, and doesn't send `notify.remove` back for it. |
 | `locate` | mac → phone | none | The phone answers with `location` (needs location "all the time" for Deck; ignored if over 5 min old). It asks for a fix with `LocationManager.getCurrentLocation` (30 s), else falls back to the last known one. |
@@ -171,6 +172,47 @@ key `K` = bytes 0…31 (base64url `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8`)
 - `enc` = `5c09a971deef14ec0094c63985492ced7ae04ba6897ac1a4ae90f64701d00ffb`
 - Sealing plaintext `{"v":1,"id":"t","at":0,"from":"phone","type":"ops","ops":[]}` for queue `mac` with nonce = twelve `0x07` bytes gives the blob (base64):
   `BwcHBwcHBwcHBwcHzHZTbqz8IFhc6MiSfG4URMGTnr141axLN9VpPgfQjQRlPgK2GvJ67BbtKq335IpWITUsnGuIUleJPqDu6fEAXN78wYdHw4YdJrT9Ug==`
+
+## Direct link (same Wi-Fi)
+
+The phone's **Remote** (More › Remote) needs a quick link for the trackpad and keyboard, so it doesn't use the mailbox for those. While a phone is linked, the Mac listens on a TCP port the system picks and advertises it on Bonjour as `_deckdrop._tcp`. While the Remote screen is open, the phone looks for it with NsdManager and connects over Wi-Fi, with Nagle off on both ends. The same link is meant to carry Deck Drop files later.
+
+Keys, all from the link key `K`:
+- `dk` = `HMAC-SHA256(K, "deck/direct/v1")`. It is used only here.
+- Bonjour name = `"Deck "` + lowercase hex of the first 4 bytes of `HMAC-SHA256(dk, "deck/direct/name")`. The phone connects only to the service with its Mac's name. If Bonjour renamed it, the phone accepts that name followed by ` (2)` and so on.
+- Per connection: `s` = `HMAC-SHA256(dk, "deck/direct/session" || c)`, where `c` is the challenge below. `s` is the AES-256-GCM key for that connection only.
+
+Frames: a 4-byte big-endian length, then the payload. A payload is at most 1 MiB, and at most 4 KiB before the handshake ends.
+
+1. The Mac accepts and sends one plain frame: `c`, 32 random bytes.
+2. Every frame after that is sealed: `nonce (12 random bytes) || AES-256-GCM_s(seq || JSON) || tag (16)`. `seq` is 8 bytes big-endian and starts at 0 in each direction. The AAD is `deck/direct/v1/p2m` (phone to Mac) or `deck/direct/v1/m2p`, so a frame can't be sent back to its sender.
+3. The phone's first sealed frame (seq 0) must be `{"type":"hello"}`. Opening it proves the phone holds `K` and saw this connection's `c`. The Mac answers `{"type":"ok","mac":"<name>"}` and then a `state`. The phone sends nothing else until `ok` opens, so a stranger advertising the same name gets nothing it can read.
+4. The receiver needs exactly the next `seq`. The Mac closes the connection when a frame doesn't open, repeats or skips a seq, is too big, is anything but `hello` first, or when no hello arrives within 5 s. A frame recorded on one connection doesn't open on another, because `c` and so `s` differ. Only one phone is connected at a time: a newer hello closes the older connection. At most 8 connections can be open at once.
+
+Messages, phone → Mac (JSON, after the hello):
+
+| type | fields | Mac does |
+|---|---|---|
+| `move` | `dx`, `dy` (points, clamped to ±2000) | Moves the pointer. It stops at the edges of the screen it is on. |
+| `click` | `button`: `left` or `right` | Clicks where the pointer is. A second left click within 0.4 s counts as a double-click. |
+| `scroll` | `dx`, `dy` (whole pixels, finger movement) | Scrolls. Fingers moving up scroll the page down, as with natural scrolling. |
+| `text` | `text` (at most 1000 characters) | Types it as Unicode, emoji included. |
+| `key` | `key`: `return`, `backspace`, `tab`, `space`, `escape`, `left`, `right`, `up`, `down` | Presses the key. |
+| `op` | `op`: a `media.*` or `slides.*` op as in the mailbox, or a focus op | Runs it at once. Other ops are ignored here and go through the mailbox. |
+| `ping` | none | Sent every 5 s. The Mac ignores it. If the Mac has gone away, writing it fails, and the phone starts over. |
+
+Mac → phone: `ok`, then `state` = `{"type":"state","access":bool,"media":<as in the snapshot, or null>}`. A `state` goes out after the hello, 0.6 s after a music op, and when Accessibility changed since the last one (checked on input, at most every 3 s).
+
+The phone sends music and slides commands over this link when it is connected, and through the mailbox otherwise. It sends trackpad and keyboard input only over this link. When the phone isn't on Wi-Fi, or the Mac doesn't show up there within 6 s, the Remote screen says: "Trackpad and keyboard need your phone on the same Wi-Fi as your Mac." Pointer, typing and slides need Accessibility on the Mac. Settings → Phone says when it is missing, and the phone shows a line when `access` is false. While the Slides remote is showing, the volume keys go to the next and previous slide.
+
+Permissions: on the Mac, Info.plist has `NSLocalNetworkUsageDescription` and `NSBonjourServices` = `_deckdrop._tcp`, so macOS asks once about the local network. The phone needs nothing beyond INTERNET: NsdManager and sockets on the Wi-Fi network need no runtime permission on Android 14 and 15.
+
+Test vectors (`K` = bytes 0…31, `c` = 32 bytes of `0x01`):
+- `dk` = `76c6190475f9f21da2371715be66bcb2dea1d05faf983dad93e3c43b271e5399`
+- Bonjour name = `Deck c15571d3`
+- `s` = `3ab085d220f49e8e1045b5d53e95c09bd95157d3bbadce8e12f780f6eec28659`
+- `{"type":"hello"}`, seq 0, `p2m`, nonce = twelve `0x07` bytes: `BwcHBwcHBwcHBwcHsdgiKmSCLbDIA/AKnIsCWMV9cqhaMVmRxhrRc7QynONoRQbuojQ69A==`
+- `{"type":"ok"}`, seq 0, `m2p`, nonce = twelve `0x09` bytes: `CQkJCQkJCQkJCQkJru2Us541wuqpP9j4zEyzsrErVlc4IQc754QcIgrmEEf7/jerPA==`
 
 ## Backups to the home server
 

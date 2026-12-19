@@ -120,6 +120,8 @@ targets:
         NSRemindersUsageDescription: Deck shows your tasks and lets you check them off. Nothing leaves your Mac.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: Your phone finds this Mac on your Wi-Fi to use it as a remote. Only your linked phone can connect.
+        NSBonjourServices: [_deckdrop._tcp]
         NSServices:
           - NSMenuItem: { default: Convert with Deck }
             NSMessage: convertFiles
