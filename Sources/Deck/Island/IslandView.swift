@@ -82,7 +82,7 @@ private struct IslandPill: View {
         case let .meeting(e, minutes):
             Text((minutes == 0 ? "Now · " : "In \(minutes) min · ") + e.title).font(F.ui(11)).lineLimit(1)
         case .idle:
-            Circle().fill(C.lime).frame(width: 5, height: 5)
+            Circle().fill(C.lime).frame(width: 5, height: 5).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
