@@ -36,7 +36,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
-import android.view.HapticFeedbackConstants
+import android.content.Context
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -146,9 +149,7 @@ private fun Trackpad(on: Boolean) {
     val view = LocalView.current
     val pad = remember(density) {
         Pad(slop, density) {
-            // A click you can feel, like a MacBook trackpad: crisp for a click, firmer for a right click.
-            if (it.optString("type") == "click") view.performHapticFeedback(
-                if (it.optString("button") == "right") HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.CONTEXT_CLICK)
+            if (it.optString("type") == "click") Haptic.click(view.context)
             DirectLink.send(it)
         }
     }
@@ -230,7 +231,22 @@ private fun RemoteKeyboard(on: Boolean) {
 private fun KeyCap(label: String, lit: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val view = LocalView.current
     Box(modifier.clip(CardShape).background(C.card).border(1.dp, if (lit) C.tint else C.outline, CardShape)
-        .tap({ view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); onClick() }), contentAlignment = Alignment.Center) {
+        .tap({ Haptic.tick(view.context); onClick() }), contentAlignment = Alignment.Center) {
         Txt(label, F.body, color = if (lit) C.tint else C.text, maxLines = 1)
     }
+}
+
+/** Clicks you feel like a MacBook trackpad's: the motor's own short, sharp primitives at full strength, no buzz. */
+private object Haptic {
+    private val feel = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
+
+    private fun play(c: Context, primitive: Int, scale: Float, fallback: Int) {
+        val v = c.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return
+        val e = if (v.areAllPrimitivesSupported(primitive)) VibrationEffect.startComposition().addPrimitive(primitive, scale).compose()
+                else VibrationEffect.createPredefined(fallback)
+        v.vibrate(e, feel)
+    }
+
+    fun click(c: Context) = play(c, VibrationEffect.Composition.PRIMITIVE_CLICK, 1f, VibrationEffect.EFFECT_HEAVY_CLICK)
+    fun tick(c: Context) = play(c, VibrationEffect.Composition.PRIMITIVE_TICK, 0.8f, VibrationEffect.EFFECT_TICK)
 }
