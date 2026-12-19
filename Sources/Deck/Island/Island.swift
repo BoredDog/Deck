@@ -370,7 +370,7 @@ enum IslandGeometry {
             }
         }
         let side = min(mid - left, right - mid) - 8 - IslandGeometry.dotGap - IslandGeometry.edge
-        let font = NSFont(name: "Inter", size: 11) ?? .systemFont(ofSize: 11)
+        let font = NSFont(name: "Inter", size: 12) ?? .systemFont(ofSize: 12)
         func width(_ t: String, _ f: NSFont) -> CGFloat { ceil((t as NSString).size(withAttributes: [.font: f]).width) }
         let name = width(a.title, NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask))
         let message = a.body.isEmpty ? 0 : width(a.body, font)
