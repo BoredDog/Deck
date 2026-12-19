@@ -50,6 +50,10 @@ Companion messages (stages 2 and 3). Every one is a normal sealed message in the
 | `media.*` ops | phone → mac | ops `media.toggle`, `media.next`, `media.previous`, `media.volume` (`value` 0–100) | `NowPlaying` toggle/next/previous; system output volume. A fresh snapshot follows (the 1 s debounce). |
 | `ring` | mac → phone | none | The phone plays its alarm sound at full alarm volume with a full-screen-intent notification "Your Mac is looking for this phone" and a Stop button, until stopped or 60 s. |
 | `notify.dismiss` | mac → phone | `key`, or `keys` (a list) | A phone notification was dismissed on the Mac (its banner closed, or the Phone page's list cleared). The phone cancels it through its notification listener, and doesn't send `notify.remove` back for it. |
+| `locate` | mac → phone | none | The phone answers with `location` (needs location "all the time" for Deck; ignored if over 5 min old). It asks for a fix with `LocationManager.getCurrentLocation` (30 s), else falls back to the last known one. |
+| `location` | phone → mac | `ok`; if true: `lat`, `lon`, `accuracy` (m), `fixed` (fix time, ms), `lastKnown` (bool); if false: `reason` (plain text). Posted with slot `location`. | Phone page → Find phone shows a map pin with the accuracy circle, "updated 2 min ago" and Open in Maps, or the reason. |
+| `live.update` | phone → mac | `key`, `app` (label), `title`, `text`, `progress` (0..1 or null) | The ongoing notification of a chosen app (default: Zomato, Swiggy, Uber, Ola, Rapido, Blinkit, Zepto, the clock's timers) shown as `Island.live` with key `phone:<key>`. Sent at once the first time and when the title changes, else at most once per 5 s per key. Slot `live-<key>`. |
+| `live.end` | phone → mac | `key` | `Island.endLive` for `phone:<key>`. Sent when the notification is removed. Slot `live-<key>`. |
 | `notes` | mac → phone | `notes`: see "Notes" below. Posted with slot `notes` | Replaces the phone's copy of the notes. |
 
 Size: the server takes 8 MiB per message, so the raw file limit is 6,000,000 bytes (base64 + encryption overhead). Bigger files get a plain "Too big to send (max 6 MB)" message on the sending side.

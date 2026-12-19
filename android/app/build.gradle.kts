@@ -11,8 +11,8 @@ android {
         applicationId = "com.nav.deck"
         minSdk = 34
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "1.5"
         // Smart polish's MediaPipe engine is ~27 MB per ABI; Deck only runs on arm64 phones.
         ndk { abiFilters += "arm64-v8a" }
     }

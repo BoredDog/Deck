@@ -269,4 +269,18 @@ final class LinkTests: XCTestCase {
         XCTAssertNil(Companion.webURL("javascript:alert(1)"))
         XCTAssertNil(Companion.webURL("hello"))
     }
+
+    func testLocationAndLiveMessages() {
+        func j(_ s: String) -> Data { Data(s.utf8) }
+        let p = Companion.place(j(#"{"ok":true,"lat":51.5,"lon":-0.12,"accuracy":12.5,"fixed":1000,"lastKnown":true}"#))
+        XCTAssertEqual(p?.lat, 51.5); XCTAssertEqual(p?.accuracy, 12.5); XCTAssertEqual(p?.lastKnown, true)
+        XCTAssertEqual(p?.fixed, Date(timeIntervalSince1970: 1))
+        XCTAssertEqual(Companion.place(j(#"{"ok":false,"reason":"Location is switched off"}"#)), Companion.Place(ok: false, reason: "Location is switched off"))
+        XCTAssertEqual(Companion.place(j(#"{"ok":true,"lat":999,"lon":0}"#))?.ok, false, "a bad coordinate is not shown")
+        let l = Companion.liveActivity(j(#"{"key":"k","app":"Zomato","title":"Arriving 12 min","text":"Rider on the way","progress":1.7}"#))
+        XCTAssertEqual(l, IslandLive(key: "phone:k", app: "Zomato", title: "Arriving 12 min", text: "Rider on the way", progress: 1))
+        XCTAssertNil(Companion.liveActivity(j(#"{"key":"k","progress":null}"#)))
+        XCTAssertNil(Companion.liveActivity(j(#"{"title":"x"}"#)))
+        XCTAssertNil(Companion.liveActivity(j(#"{"key":"k","title":"T","progress":null}"#))?.progress)
+    }
 }

@@ -127,4 +127,29 @@ class RelayTests {
         assertEquals(setOf("id", "at", "type", "value"), Sync.volume(5).keySet())
         assertEquals("media.next", Sync.media("next").getString("type"))
     }
+
+    @Test fun liveThrottle() {
+        val last = HashMap<String, Pair<Long, String>>()
+        assertTrue(Relay.liveDue(last, "k", "Arriving 12 min", 0)) // the first always goes
+        assertFalse(Relay.liveDue(last, "k", "Arriving 12 min", 4_999))
+        assertTrue(Relay.liveDue(last, "k", "Arriving 11 min", 5_000)) // a new title goes at once, and 5 s later anything does
+        assertTrue(Relay.liveDue(last, "k", "Arriving 9 min", 5_100)) // changed title, inside the 5 s
+        assertTrue(Relay.liveDue(last, "other", "Timer", 5_200)) // keys are separate
+        assertTrue(Relay.liveDue(last, "k", "Arriving 9 min", 10_100))
+    }
+
+    @Test fun liveProgressAndDefaults() {
+        assertEquals(0.5, Relay.liveProgress(50, 100, false)!!, 0.0)
+        assertEquals(1.0, Relay.liveProgress(120, 100, false)!!, 0.0)
+        assertEquals(null, Relay.liveProgress(5, 10, true))
+        assertEquals(null, Relay.liveProgress(0, 0, false))
+        assertTrue("com.application.zomato" in Relay.liveDefault && "com.google.android.deskclock" in Relay.liveDefault)
+    }
+
+    @Test fun locationMessages() {
+        val f = Relay.location(51.5, -0.12, 12.5f, 1_000L, true).toMap()
+        assertEquals(setOf("ok", "lat", "lon", "accuracy", "fixed", "lastKnown"), f.keys)
+        assertEquals(12.5, f["accuracy"])
+        assertEquals(mapOf<String, Any>("ok" to false, "reason" to "no"), Relay.noLocation("no").toMap())
+    }
 }

@@ -50,12 +50,14 @@ import XCTest
 
     func testCentredInMenuBar() {
         let screen = CGRect(x: 0, y: 0, width: 1440, height: 900), visible = CGRect(x: 0, y: 70, width: 1440, height: 806)
+        // 24 pt bar: the pill is 2 pt below the top, and the window reaches up to the screen edge.
         XCTAssertEqual(IslandGeometry.frame(CGSize(width: 200, height: 20), screen: screen, visible: visible),
-                       CGRect(x: 620, y: 878, width: 200, height: 20))
+                       CGRect(x: 620, y: 878, width: 200, height: 22))
+        XCTAssertEqual(IslandGeometry.topGap(screen: screen, visible: visible), 2)
         // A card hangs down from the same top edge.
-        XCTAssertEqual(IslandGeometry.frame(CGSize(width: 380, height: 132), screen: screen, visible: visible).maxY, 898)
+        XCTAssertEqual(IslandGeometry.frame(CGSize(width: 380, height: 132), screen: screen, visible: visible).maxY, 900)
         // Menu bar auto-hidden: the usual 24 pt is assumed.
-        XCTAssertEqual(IslandGeometry.frame(CGSize(width: 28, height: 20), screen: screen, visible: screen).maxY, 898)
+        XCTAssertEqual(IslandGeometry.topGap(screen: screen, visible: screen), 2)
         // A second screen to the left of the main one.
         let left = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
         XCTAssertEqual(IslandGeometry.frame(CGSize(width: 100, height: 20), screen: left, visible: CGRect(x: -1920, y: 0, width: 1920, height: 1056)).midX, -960)

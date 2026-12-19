@@ -56,6 +56,7 @@ fun MoreTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Uni
         "mac" -> return YourMacPage(resumes, push, back)
         "linkHelp" -> return LinkHelpPage(back)
         "apps" -> return ChooseAppsPage(back)
+        "liveApps" -> return ChooseAppsPage(back, live = true)
         "sound", "keepRunning", "diagnostics" -> return SoundTab(resumes, page.takeIf { it != "sound" }, push, back)
         "backup" -> return PushedScreen("Home server backup", back) { BackupSection(resumes) }
         "polish" -> return SmartPolishPage(back)
@@ -129,6 +130,7 @@ private fun YourMacPage(resumes: Int, push: (String) -> Unit, back: () -> Unit) 
             snap.media?.let { NowPlayingSection(it) }
         }
         PhoneSection(resumes, push)
+        FindSection(resumes, push)
         // Android needs a notification to keep the connection open; turning its channel off hides it and the connection stays.
         Section(footer = "Turn off \"Deck status\" on the next screen. Deck stays connected and the equalizer keeps running; only the notification goes.") {
             ActionRow("Hide the status notification") {
@@ -387,18 +389,19 @@ private fun RestrictedHint() {
 
 /** Which apps' notifications go to the Mac. None until you pick; common messengers first. */
 @Composable
-private fun ChooseAppsPage(back: () -> Unit) {
+private fun ChooseAppsPage(back: () -> Unit, live: Boolean = false) {
     val ctx = LocalContext.current
     var apps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
-    var on by remember { mutableStateOf(Phone.apps(ctx)) }
+    var on by remember { mutableStateOf(if (live) Phone.liveApps(ctx) else Phone.apps(ctx)) }
     var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { apps = withContext(Dispatchers.IO) { Phone.launchable(ctx) } }
-    fun flip(p: String) { on = if (p in on) on - p else on + p; Phone.setApps(ctx, on) }
-    PushedScreen("Choose apps", back) {
-        Section(footer = "Notifications from the apps you turn on also show on your Mac.") { FieldRow(query, { query = it }, "Search") }
+    fun flip(p: String) { on = if (p in on) on - p else on + p; if (live) Phone.setLiveApps(ctx, on) else Phone.setApps(ctx, on) }
+    PushedScreen(if (live) "Live apps" else "Choose apps", back) {
+        Section(footer = if (live) "Ongoing notifications of these apps (a delivery, a ride, a timer) show on your Mac's Island while they last."
+                         else "Notifications from the apps you turn on also show on your Mac.") { FieldRow(query, { query = it }, "Search") }
         val list = apps ?: return@PushedScreen
         val shown = list.filter { query.isBlank() || it.second.contains(query.trim(), ignoreCase = true) }
-        val (suggested, rest) = shown.partition { it.first in Relay.messengers }
+        val (suggested, rest) = shown.partition { it.first in (if (live) Relay.liveSuggested else Relay.messengers) }
         if (suggested.isNotEmpty()) Section("Suggested") { suggested.forEach { (p, name) -> ToggleRow(name, null, p in on) { flip(p) } } }
         Section("All apps") {
             if (rest.isEmpty()) GreyRow("No apps match.")
@@ -467,5 +470,28 @@ private fun LinkHelpPage(back: () -> Unit) = PushedScreen("Link your Mac", back)
         StepRow(2, "Set up the mailbox, once: paste the server link from your home server.")
         StepRow(3, "Click Link a phone.")
         StepRow(4, "Scan the code with this phone's camera, or paste the link under More › Your Mac.")
+    }
+}
+
+/** Live activities and Find my phone: each permission is asked on its own, step by step, with its state shown. */
+@Composable
+private fun FindSection(resumes: Int, push: (String) -> Unit) {
+    val ctx = LocalContext.current
+    var fine by remember { mutableStateOf(Find.fine(ctx)) }
+    var bg by remember { mutableStateOf(Find.background(ctx)) }
+    LaunchedEffect(resumes) { fine = Find.fine(ctx); bg = Find.background(ctx) }
+    val askFine = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { fine = it }
+    // Android sends this one to Settings ("Allow all the time"); it only works after the precise location is allowed.
+    val askBg = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { bg = it }
+    Section("Find my phone", "Your Mac can ask where this phone is. Deck answers only your Mac, encrypted, and nothing is kept.") {
+        ListRow("Location", value = if (fine) "Allowed" else "Not allowed", valueColor = if (fine) C.live else C.warn)
+        if (!fine) ActionRow("Allow location") { askFine.launch(Manifest.permission.ACCESS_FINE_LOCATION) }
+        else {
+            ListRow("In the background", value = if (bg) "Allowed" else "Not allowed", valueColor = if (bg) C.live else C.warn)
+            if (!bg) ActionRow("Allow all the time") { askBg.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) }
+        }
+    }
+    Section("Live on Mac", "Deliveries, rides and timers show on your Mac's Island while they run. Needs notification access (Notifications on Mac).") {
+        ChevronRow("Live apps", "${Phone.liveApps(ctx).size}") { push("liveApps") }
     }
 }

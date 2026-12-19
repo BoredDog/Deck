@@ -16,11 +16,16 @@ struct IslandView: View {
                     .overlay(shape.strokeBorder(Color(hex: 0x222222), lineWidth: 1))
                     .clipShape(shape)
                     .contentShape(shape)
-                    .onHover { island.hover($0) }
                     .onTapGesture { island.expand() }
+                    .padding(.top, island.topGap)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // The whole window counts as the pill, including the strip above it up to the screen edge. Nearly clear rather
+        // than clear: macOS passes the pointer through fully transparent pixels.
+        .background(Color.black.opacity(0.01))
+        .contentShape(Rectangle())
+        .onHover { island.hover($0) }
         .animation(.easeInOut(duration: 0.25), value: island.expanded)   // only the content cross-fades
         .onExitCommand { island.collapse() }
         .foregroundStyle(C.text)

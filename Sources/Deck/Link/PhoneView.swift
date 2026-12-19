@@ -1,3 +1,4 @@
+import MapKit
 import SwiftUI
 
 /// The Phone page: the linked phone's texts and notifications, and things to send to it.
@@ -35,10 +36,11 @@ struct PhoneView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 if client.server != nil { BackupZone() }
             } else {
-                PillPicker(selection: $tab, options: [("Messages", "Messages"), ("Notifications", "Notifications"), ("Send", "Send")])
+                PillPicker(selection: $tab, options: [("Messages", "Messages"), ("Notifications", "Notifications"), ("Send", "Send"), ("Find", "Find phone")])
                 switch tab {
                 case "Notifications": PhoneNotifications()
                 case "Send": PhoneSend()
+                case "Find": PhoneFind()
                 default: PhoneMessages()
                 }
             }
@@ -210,6 +212,52 @@ private struct PhoneNotifications: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Find phone: ring it, or ask where it is and see it on a map.
+private struct PhoneFind: View {
+    @ObservedObject private var companion = Companion.shared
+
+    var body: some View {
+        Tile {
+            HStack(spacing: 8) {
+                Button("Ring") { Task { await companion.ring() } }.buttonStyle(.pill).help("Play a loud sound on your phone until you stop it there")
+                Button(companion.locating ? "Locating…" : "Locate") { Task { await companion.locate() } }.buttonStyle(.pill)
+                    .disabled(companion.locating).help("Ask your phone where it is")
+                Spacer()
+            }
+            if let s = companion.status { Text(s).font(F.label).foregroundStyle(C.text2) }
+            if let p = companion.place {
+                if p.ok { PlaceMap(place: p) }
+                else { Text(p.reason).font(F.body).foregroundStyle(C.warn).fixedSize(horizontal: false, vertical: true) }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct PlaceMap: View {
+    let place: Companion.Place
+
+    var body: some View {
+        let age = RelativeDateTimeFormatter().localizedString(for: place.fixed, relativeTo: .now)
+        VStack(alignment: .leading, spacing: 8) {
+            // Redrawn per fix: the camera follows the new pin.
+            Map(initialPosition: .region(MKCoordinateRegion(center: place.coordinate, latitudinalMeters: max(place.accuracy * 4, 500), longitudinalMeters: max(place.accuracy * 4, 500)))) {
+                MapCircle(center: place.coordinate, radius: max(place.accuracy, 5)).foregroundStyle(C.lime.opacity(0.2)).stroke(C.lime, lineWidth: 1)
+                Marker("Phone", coordinate: place.coordinate)
+            }
+            .id("\(place.lat),\(place.lon),\(place.fixed.timeIntervalSince1970)")
+            .frame(height: 260).clipShape(RoundedRectangle(cornerRadius: 10))
+            HStack {
+                Text("\(place.lastKnown ? "Last known, " : "")updated \(age) · within \(Int(place.accuracy)) m").font(F.label).foregroundStyle(C.text2)
+                Spacer()
+                Button("Open in Maps") {
+                    if let u = URL(string: "maps://?ll=\(place.lat),\(place.lon)&q=Phone") { NSWorkspace.shared.open(u) }
+                }.buttonStyle(.pill)
+            }
+        }
     }
 }
 

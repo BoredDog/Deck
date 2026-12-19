@@ -82,3 +82,14 @@ abstract class OpenTile(private val action: String, private val code: Int) : Til
 
 class QuickAddTile : OpenTile(MainActivity.QUICK_ADD, 6)
 class ScanTile : OpenTile(MainActivity.OPEN_SCAN, 7)
+
+/** Send the clipboard to the Mac: Android only lets an app in front read it, so the tile opens the invisible ClipActivity. */
+class ClipTile : TileService() {
+    override fun onStartListening() { qsTile?.apply { state = Tile.STATE_INACTIVE; updateTile() } }
+
+    override fun onClick() {
+        val pi = PendingIntent.getActivity(this, 8, Intent(this, ClipActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+        val go = { startActivityAndCollapse(pi) }
+        if (isLocked) unlockAndRun(go) else go()
+    }
+}

@@ -77,6 +77,8 @@ object Phone {
     // MARK: notifications
 
     fun notifyOn(c: Context) = prefs(c).getBoolean("notifyOn", false)
+    fun liveApps(c: Context): Set<String> = prefs(c).getStringSet("liveApps", null) ?: Relay.liveDefault
+    fun setLiveApps(c: Context, apps: Set<String>) = prefs(c).edit().putStringSet("liveApps", apps).apply()
     fun apps(c: Context): Set<String> = prefs(c).getStringSet("notifyApps", null).orEmpty()
     fun setApps(c: Context, apps: Set<String>) = prefs(c).edit().putStringSet("notifyApps", apps).apply()
     fun notifyAccess(c: Context) = c.getSystemService(NotificationManager::class.java)
@@ -196,6 +198,7 @@ object Phone {
             "sms.send" -> sendText(c, m)
             "clipboard" -> m.optString("text").takeIf { it.isNotEmpty() }?.let { copy(c, it); show(c, "Clipboard from $mac", it, null, clip = true) }
             "share" -> share(c, m, mac)
+            "locate" -> if (!Relay.stale(m.optLong("at"), System.currentTimeMillis())) Find.locate(c)
             "ring" -> if (!Relay.stale(m.optLong("at"), System.currentTimeMillis())) Ring.start(c)
             // Dismissed on the Mac (a banner closed, or its list cleared): clear it here too.
             "notify.dismiss" -> NotifyListener.dismiss((m.optJSONArray("keys")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList()) + m.optString("key"))
@@ -294,11 +297,13 @@ object Phone {
 /** Forwards the notifications of the apps you chose to the Mac. Android binds it once you allow notification access. */
 class NotifyListener : NotificationListenerService() {
     private val sent = HashMap<String, String>()
+    private val liveLast = HashMap<String, Pair<Long, String>>()
 
     override fun onListenerConnected() { live = this }
     override fun onListenerDisconnected() { if (live === this) live = null }
 
     override fun onNotificationPosted(sbn: StatusBarNotification, map: RankingMap) {
+        if (live(sbn)) return
         if (!Phone.notifyOn(this) || LinkSync.link(this) == null) return
         val r = Ranking().also { map.getRanking(sbn.key, it) }
         val sms = if (Phone.textsOn(this)) Telephony.Sms.getDefaultSmsPackage(this) else null
@@ -312,7 +317,22 @@ class NotifyListener : NotificationListenerService() {
         LinkSync.post(this, "notify.post", "key" to sbn.key, "app" to sbn.packageName, "appName" to label, "title" to title, "text" to text, "at" to sbn.postTime)
     }
 
+    /** Ongoing notifications of the chosen apps become live activities on the Mac. True if this one was one. */
+    private fun live(sbn: StatusBarNotification): Boolean {
+        val n = sbn.notification
+        if (n.flags and Notification.FLAG_ONGOING_EVENT == 0 || sbn.packageName !in Phone.liveApps(this) || LinkSync.link(this) == null) return false
+        val x = n.extras
+        val title = x.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().take(200)
+        if (!Relay.liveDue(liveLast, sbn.key, title, System.currentTimeMillis())) return true
+        val text = (x.getCharSequence(Notification.EXTRA_TEXT) ?: x.getCharSequence(Notification.EXTRA_SUB_TEXT))?.toString().orEmpty().take(200)
+        val progress = Relay.liveProgress(x.getInt(Notification.EXTRA_PROGRESS), x.getInt(Notification.EXTRA_PROGRESS_MAX), x.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
+        val label = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString() }.getOrDefault(sbn.packageName)
+        LinkSync.post(this, "live.update", "key" to sbn.key, "app" to label, "title" to title, "text" to text, "progress" to (progress ?: org.json.JSONObject.NULL), slot = "live-${sbn.key}")
+        return true
+    }
+
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        if (liveLast.remove(sbn.key) != null) LinkSync.post(this, "live.end", "key" to sbn.key, slot = "live-${sbn.key}")
         if (sent.remove(sbn.key) != null) LinkSync.post(this, "notify.remove", "key" to sbn.key)
     }
 

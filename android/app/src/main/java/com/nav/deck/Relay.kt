@@ -54,6 +54,37 @@ object Relay {
             },
     )
 
+    /** Apps whose ongoing notifications show on the Mac's Island until you change the list. */
+    val liveDefault = setOf(
+        "com.application.zomato", "in.swiggy.android", "com.ubercab", "com.olacabs.customer", "com.rapido.passenger",
+        "com.grofers.customerapp", "com.zeptoconsumerapp", "com.google.android.deskclock", "com.oneplus.deskclock",
+    )
+
+    /** Offered at the top of the live apps list. */
+    val liveSuggested = liveDefault
+
+    /**
+     * Whether a live update goes out: the first one for a key, a new title, or 5 s since the last one sent.
+     * `last` remembers (time, title) per key.
+     * shortcut: a change in the last 5 s of a notification's life can be missed, fine for an ETA on a pill.
+     */
+    fun liveDue(last: MutableMap<String, Pair<Long, String>>, key: String, title: String, now: Long): Boolean {
+        val l = last[key]
+        if (l != null && l.second == title && now - l.first < 5_000) return false
+        last[key] = now to title
+        return true
+    }
+
+    /** 0..1 from a notification's progress extras, or null for none / indeterminate. */
+    fun liveProgress(progress: Int, max: Int, indeterminate: Boolean): Double? =
+        if (indeterminate || max <= 0) null else (progress.toDouble() / max).coerceIn(0.0, 1.0)
+
+    /** `location`: a fix (or the last known one) as the Mac reads it, or the reason there is none. */
+    fun location(lat: Double, lon: Double, accuracy: Float, fixAt: Long, lastKnown: Boolean): Array<Pair<String, Any>> =
+        arrayOf("ok" to true, "lat" to lat, "lon" to lon, "accuracy" to accuracy.toDouble(), "fixed" to fixAt, "lastKnown" to lastKnown)
+
+    fun noLocation(reason: String): Array<Pair<String, Any>> = arrayOf("ok" to false, "reason" to reason)
+
     private val url = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
 
     /** Shared text that is just a web link is a `url`; anything else is `text`. Also what the phone agrees to open. */
@@ -70,7 +101,7 @@ object Relay {
      */
     fun prune(outbox: List<JSONObject>, keep: Int = 50): List<JSONObject> {
         val drop = outbox.withIndex().map { (i, it) -> i to it.getJSONObject("m").optString("type") }
-            .filter { it.second.startsWith("notify.") }.groupBy({ it.second }, { it.first }).values.flatMap { it.dropLast(keep) }.toSet()
+            .filter { it.second.startsWith("notify.") || it.second.startsWith("live.") }.groupBy({ it.second }, { it.first }).values.flatMap { it.dropLast(keep) }.toSet()
         return outbox.filterIndexed { i, _ -> i !in drop }
     }
 }

@@ -34,6 +34,9 @@
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <!-- Scan: Deck's own scanner finds the page with the camera, on the phone (asked only when you first scan). -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Find my phone: your Mac asks where this phone is; the answer goes only to your Mac. Background: the answer comes from Deck's connection service. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <queries>
@@ -165,6 +168,16 @@
             android:exported="true"
             android:icon="@drawable/ic_add"
             android:label="Quick add"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".ClipTile"
+            android:exported="true"
+            android:icon="@drawable/ic_tab_mac"
+            android:label="Clipboard to Mac"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

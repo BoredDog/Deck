@@ -1,4 +1,5 @@
 import AppKit
+import CoreLocation
 import AudioToolbox
 import UniformTypeIdentifiers
 import UserNotifications
@@ -20,6 +21,15 @@ import UserNotifications
     @Published private(set) var notes: [Note] = []
     /// Nil until the phone first sends its texts: that first copy is a baseline, nothing in it counts as new.
     @Published private(set) var chats: [Chat]?
+    /// Where the phone said it is (`location`), or why it couldn't; nil until you ask.
+    @Published private(set) var place: Place?
+    @Published private(set) var locating = false
+
+    /// A `location` reply. `reason` is set when `ok` is false.
+    struct Place: Equatable {
+        var ok: Bool, lat = 0.0, lon = 0.0, accuracy = 0.0, fixed = Date.distantPast, lastKnown = false, reason = ""
+        var coordinate: CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
+    }
     /// The last send's outcome, shown on the Phone page.
     @Published var status: String?
 
@@ -42,6 +52,27 @@ import UserNotifications
         var key, app, appName, title, text, kind, name, data: String?
         var at: Double?
         var threads: [Chat]?
+        var ok, lastKnown: Bool?
+        var lat, lon, accuracy, fixed, progress: Double?
+        var reason: String?
+    }
+
+    /// `live.update` as an Island activity; nil without a key or any title/text. Keys are prefixed so they can't clash with the Mac's own.
+    nonisolated private static func liveActivity(_ f: Fields) -> IslandLive? {
+        guard let key = f.key, !key.isEmpty, !(f.title ?? "").isEmpty || !(f.text ?? "").isEmpty else { return nil }
+        return IslandLive(key: "phone:" + key, app: f.app ?? "Phone", title: f.title ?? "", text: f.text ?? "", progress: f.progress.map { min(max($0, 0), 1) })
+    }
+
+    nonisolated static func place(_ plain: Data) -> Place? {
+        guard let f = try? JSONDecoder().decode(Fields.self, from: plain) else { return nil }
+        guard f.ok == true, let lat = f.lat, let lon = f.lon, abs(lat) <= 90, abs(lon) <= 180 else {
+            return Place(ok: false, reason: f.reason ?? "The phone couldn't find where it is.")
+        }
+        return Place(ok: true, lat: lat, lon: lon, accuracy: max(f.accuracy ?? 0, 0), fixed: Date(timeIntervalSince1970: (f.fixed ?? 0) / 1000), lastKnown: f.lastKnown ?? false)
+    }
+
+    nonisolated static func liveActivity(_ plain: Data) -> IslandLive? {
+        (try? JSONDecoder().decode(Fields.self, from: plain)).flatMap(liveActivity)
     }
 
     func receive(_ type: String, _ plain: Data) {
@@ -114,6 +145,13 @@ import UserNotifications
             copy(text)
             post(title: "Clipboard from \(from)", body: text)
             Island.shared.post(IslandAlert(kind: .received, title: "Clipboard from \(from)", body: text))
+        case "location":
+            place = Self.place(plain)
+            locating = false
+        case "live.update":
+            if let l = Self.liveActivity(f) { Island.shared.live(l) }
+        case "live.end":
+            if let k = f.key { Island.shared.endLive(key: "phone:" + k) }
         default: break
         }
     }
@@ -147,6 +185,12 @@ import UserNotifications
     func sendClipboard() async {
         guard let t = NSPasteboard.general.string(forType: .string), !t.isEmpty else { status = "Your clipboard has no text to send."; return }
         await send("clipboard", ["text": t], done: "Clipboard sent to \(phoneName)")
+    }
+
+    func locate() async {
+        locating = true
+        if await send("locate", done: "Asking \(phoneName) where it is…") { return }
+        locating = false
     }
 
     func ring() async { await send("ring", done: "Ringing \(phoneName). Stop it there.") }

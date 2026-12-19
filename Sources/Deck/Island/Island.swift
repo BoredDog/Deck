@@ -96,12 +96,17 @@ struct AlertQueue {
 enum IslandGeometry {
     static let pill: CGFloat = 20
 
-    /// The window for a pill of `size`: centred on the screen, the pill centred in the menu bar strip; bigger cards hang down from there.
-    static func frame(_ size: CGSize, screen: CGRect, visible: CGRect) -> CGRect {
+    /// The gap above the pill that centres it in the menu bar strip.
+    static func topGap(screen: CGRect, visible: CGRect) -> CGFloat {
         let bar = screen.maxY - visible.maxY
-        let height = bar > 0 ? bar : 24   // the menu bar hides itself: assume its usual height
-        let top = screen.maxY - max(0, height - pill) / 2
-        return CGRect(x: (screen.midX - size.width / 2).rounded(), y: top - size.height, width: size.width, height: size.height)
+        return max(0, (bar > 0 ? bar : 24) - pill) / 2   // the menu bar hides itself: assume its usual height
+    }
+
+    /// The window for a pill of `size`: centred on the screen and reaching the very top edge, so the pointer pushed
+    /// up against the edge is still on the pill; the pill sits `topGap` lower, centred in the bar. Cards hang down from there.
+    static func frame(_ size: CGSize, screen: CGRect, visible: CGRect) -> CGRect {
+        let h = size.height + topGap(screen: screen, visible: visible)
+        return CGRect(x: (screen.midX - size.width / 2).rounded(), y: screen.maxY - h, width: size.width, height: h)
     }
 
     static let dotGap: CGFloat = 12, edge: CGFloat = 10
@@ -139,6 +144,7 @@ enum IslandGeometry {
     @Published private(set) var expanded = false
     /// False while hidden: the view then draws nothing, so its animations stop too.
     @Published private(set) var shown = false
+    @Published private(set) var topGap: CGFloat = 2
     /// Width of each side of an in-bar alert ("name • message"); nil = no room in the bar, so it hangs below.
     @Published private(set) var inline: CGFloat?
     @Published private(set) var inlineSides: (left: CGFloat, right: CGFloat) = (0, 0)
@@ -269,7 +275,7 @@ enum IslandGeometry {
             try? await Task.sleep(for: .milliseconds(inside ? 350 : 400))
             guard !Task.isCancelled, let p = panel else { return }
             if inside {
-                if p.frame.contains(NSEvent.mouseLocation) { expand() }
+                if p.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) { expand() }   // the top edge counts
                 return
             }
             while p.frame.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation) {
@@ -312,6 +318,8 @@ enum IslandGeometry {
         let hideIdle = d.string(forKey: Self.idleKey) == "hide"
         let show = !(fullScreen && !d.bool(forKey: Self.fullScreenKey)) && !(activity == .idle && alert == nil && !expanded && hideIdle)
         if shown != show { shown = show }
+        let gap = IslandGeometry.topGap(screen: screen.frame, visible: screen.visibleFrame)
+        if topGap != gap { topGap = gap }
         guard show else { p.orderOut(nil); return }
         let target = IslandGeometry.frame(IslandGeometry.size(activity: activity, alert: alert, expanded: expanded, inline: inline),
                                            screen: screen.frame, visible: screen.visibleFrame)
