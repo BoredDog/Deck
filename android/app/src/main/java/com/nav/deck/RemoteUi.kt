@@ -240,13 +240,17 @@ private fun KeyCap(label: String, lit: Boolean, modifier: Modifier, onClick: () 
 private object Haptic {
     private val feel = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
 
-    private fun play(c: Context, primitive: Int, scale: Float, fallback: Int) {
+    /** Ticks at these strengths, `gap` ms apart. */
+    private fun play(c: Context, vararg scales: Float, gap: Int = 0, fallback: Int) {
         val v = c.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return
-        val e = if (v.areAllPrimitivesSupported(primitive)) VibrationEffect.startComposition().addPrimitive(primitive, scale).compose()
-                else VibrationEffect.createPredefined(fallback)
+        val tick = VibrationEffect.Composition.PRIMITIVE_TICK
+        val e = if (v.areAllPrimitivesSupported(tick)) VibrationEffect.startComposition().apply {
+            scales.forEachIndexed { i, s -> addPrimitive(tick, s, if (i == 0) 0 else gap) }
+        }.compose() else VibrationEffect.createPredefined(fallback)
         v.vibrate(e, feel)
     }
 
-    fun click(c: Context) = play(c, VibrationEffect.Composition.PRIMITIVE_TICK, 1f, VibrationEffect.EFFECT_HEAVY_CLICK)
-    fun tick(c: Context) = play(c, VibrationEffect.Composition.PRIMITIVE_TICK, 0.5f, VibrationEffect.EFFECT_TICK)
+    /** Press then release, like the Mac's click: a firm tick and a lighter one 35 ms later. */
+    fun click(c: Context) = play(c, 1f, 0.6f, gap = 35, fallback = VibrationEffect.EFFECT_HEAVY_CLICK)
+    fun tick(c: Context) = play(c, 0.5f, fallback = VibrationEffect.EFFECT_TICK)
 }
