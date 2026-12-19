@@ -16,7 +16,14 @@ struct NoteEditor: NSViewRepresentable {
         let font = NSFont(name: "Inter", size: 14) ?? .systemFont(ofSize: 14)
         let tv = TextView(string: text, font: font, textColor: NSColor(C.text), lineHeightMultiplier: 1.3,
                           wrapLines: true, letterSpacing: 1.0, delegate: context.coordinator)
-        tv.selectionManager.insertionPointColor = NSColor(C.text)
+        tv.selectionManager.insertionPointColor = .clear   // SmoothCaret draws it
+        let caret = SmoothCaret.attach(tv, color: NSColor(C.text),
+            rect: { [weak tv] in tv?.selectionManager.textSelections.last.flatMap { tv?.layoutManager.rectForOffset($0.range.max) } },
+            focused: { [weak tv] in tv.map { $0.window?.firstResponder === $0 } ?? false })
+        context.coordinator.caret = NotificationCenter.default.addObserver(
+            forName: TextSelectionManager.selectionChangedNotification, object: tv.selectionManager, queue: .main) { _ in
+            MainActor.assumeIsolated { caret.move() }
+        }
         tv.selectionManager.selectionBackgroundColor = NSColor(accent.border)
         tv.edgeInsets = .zero
         tv.textInsets = .init(left: 0, right: 8)
@@ -47,13 +54,13 @@ struct NoteEditor: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
-        if let o = coordinator.observer { NotificationCenter.default.removeObserver(o) }
+        for o in [coordinator.observer, coordinator.caret].compactMap({ $0 }) { NotificationCenter.default.removeObserver(o) }
     }
 
     final class Coordinator: TextViewDelegate {
         var parent: NoteEditor
         var noteID: URL?
-        var observer: NSObjectProtocol?
+        var observer, caret: NSObjectProtocol?
         init(_ parent: NoteEditor) { self.parent = parent }
 
         func textView(_ textView: TextView, didReplaceContentsIn range: NSRange, with string: String) {

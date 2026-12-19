@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         signal(SIGTERM, SIG_IGN)
         termSignal = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         termSignal?.setEventHandler { NSApp.terminate(nil) }
+        SmoothCaret.installForTextViews()
         termSignal?.resume()
 
         // Lives in the menu bar only; never in the Dock (LSUIElement in Info.plist, and this for dev runs).
