@@ -43,6 +43,7 @@ struct PhoneSettings: View {
                     Button("Unlink") { client.unlink() }.buttonStyle(.pill).help("Forget this phone; it can't sync until you link again")
                 }
                 if let problem = client.problem { Text(problem).font(F.label).foregroundStyle(C.warn) }
+                RemoteStatus()
             } else {
                 Text("Use Deck on your phone with your Mac's tasks, notes, focus and deadlines. Everything is encrypted on your devices; the server only sees scrambled bytes.")
                     .font(F.body).foregroundStyle(C.text2).fixedSize(horizontal: false, vertical: true)
@@ -115,5 +116,27 @@ struct LinkCode: View {
         pb.declareTypes([.string, NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")], owner: nil)
         pb.setString(text, forType: .string)
         pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    }
+}
+
+/// The phone as a remote: says plainly when Accessibility is missing, and when the phone is connected on the same Wi-Fi.
+struct RemoteStatus: View {
+    @ObservedObject private var direct = DirectServer.shared
+    @State private var trusted = AXIsProcessTrusted()
+
+    var body: some View {
+        Group {
+            if !trusted {
+                HStack {
+                    Text("The phone remote needs Accessibility to move the pointer, type and change slides.")
+                        .font(F.label).foregroundStyle(C.warn).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Allow") { RemoteInput.askAccess() }.buttonStyle(.pill)
+                }
+            } else if direct.connected {
+                Text("● Phone connected as a remote").font(F.mono(12)).foregroundStyle(C.ok)
+            }
+        }
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in trusted = AXIsProcessTrusted() }
     }
 }

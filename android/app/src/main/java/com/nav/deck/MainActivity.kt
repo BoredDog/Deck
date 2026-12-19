@@ -101,6 +101,15 @@ class MainActivity : ComponentActivity() {
         openLink(intent)
     }
 
+    /** While the slides remote shows, the volume keys turn slides instead of the volume. */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val keys = DirectLink.volumeKeys
+        val up = event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP
+        if (keys == null || (!up && event.keyCode != android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) return super.dispatchKeyEvent(event)
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) keys(up)
+        return true
+    }
+
     private fun go(tab: Int, stack: String = "", focusAdd: Boolean = false) { jump = Jump(jump.n + 1, tab, stack, focusAdd) }
 
     /** deck://link from the Mac's QR code, the notifications, the widget and the Quick Settings tiles land here. */

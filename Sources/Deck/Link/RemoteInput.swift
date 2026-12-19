@@ -1,0 +1,119 @@
+import AppKit
+import CoreGraphics
+
+/// The phone as a remote: pointer, clicks, scrolling, typing and slide keys, posted as system input events.
+/// macOS drops these silently unless Deck has Accessibility (Settings → Phone says so).
+enum RemoteInput {
+    struct Key: Equatable { let code: CGKeyCode, flags: CGEventFlags }
+
+    /// Named keys the phone may send.
+    static let keys: [String: CGKeyCode] = [
+        "return": 36, "tab": 48, "space": 49, "backspace": 51, "escape": 53,
+        "left": 123, "right": 124, "down": 125, "up": 126,
+    ]
+
+    /// `next`, `previous`, `start` or `end` for the app in front: arrows to move, its own play shortcut to start, Esc to end.
+    static func slideKey(_ action: String, app bundleID: String?) -> Key? {
+        switch action {
+        case "next": return Key(code: 124, flags: [])
+        case "previous": return Key(code: 123, flags: [])
+        case "end": return Key(code: 53, flags: [])
+        case "start":
+            switch bundleID {
+            case "com.apple.iWork.Keynote": return Key(code: 35, flags: [.maskAlternate, .maskCommand])        // ⌥⌘P
+            case "com.microsoft.Powerpoint": return Key(code: 36, flags: [.maskShift, .maskCommand])           // ⇧⌘↩
+            default: return Key(code: 36, flags: [.maskCommand])                                               // ⌘↩, Google Slides
+            }
+        default: return nil
+        }
+    }
+
+    /// `p` moved by (dx, dy), kept inside `screens` (global display coordinates, top-left origin).
+    static func moved(_ p: CGPoint, dx: Double, dy: Double, screens: [CGRect]) -> CGPoint {
+        let to = CGPoint(x: p.x + dx, y: p.y + dy)
+        guard !screens.isEmpty, !screens.contains(where: { $0.contains(to) }) else { return to }
+        // Off every screen: stop at the edge of the screen it was on.
+        let r = screens.first { $0.contains(p) } ?? screens[0]
+        return CGPoint(x: min(max(to.x, r.minX), r.maxX - 1), y: min(max(to.y, r.minY), r.maxY - 1))
+    }
+
+    // MARK: posting
+
+    private static let source = CGEventSource(stateID: .hidSystemState)
+    private static var lastClick = (at: Date.distantPast, count: Int64(0))
+
+    private static var pointer: CGPoint { CGEvent(source: nil)?.location ?? .zero }
+
+    private static var screens: [CGRect] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var n: UInt32 = 0
+        guard CGGetActiveDisplayList(16, &ids, &n) == .success else { return [] }
+        return ids.prefix(Int(n)).map { CGDisplayBounds($0) }
+    }
+
+    static func move(dx: Double, dy: Double) {
+        let to = moved(pointer, dx: dx, dy: dy, screens: screens)
+        CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: to, mouseButton: .left)?.post(tap: .cghidEventTap)
+    }
+
+    /// A second click within 0.4 s counts as a double-click, as on a trackpad.
+    static func click(right: Bool = false) {
+        let at = pointer
+        let now = Date()
+        let count: Int64 = !right && now.timeIntervalSince(lastClick.at) < 0.4 ? min(lastClick.count + 1, 3) : 1
+        lastClick = right ? (.distantPast, 0) : (now, count)
+        let (down, up, button): (CGEventType, CGEventType, CGMouseButton) = right ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
+        for type in [down, up] {
+            let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: button)
+            e?.setIntegerValueField(.mouseEventClickState, value: count)
+            e?.post(tap: .cghidEventTap)
+        }
+    }
+
+    /// Finger movement in points: fingers up scrolls the page down, like a trackpad with natural scrolling.
+    static func scroll(dx: Double, dy: Double) {
+        CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0)?
+            .post(tap: .cghidEventTap)
+    }
+
+    static func press(_ key: Key) {
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: source, virtualKey: key.code, keyDown: down)
+            e?.flags = key.flags
+            e?.post(tap: .cghidEventTap)
+        }
+    }
+
+    static func key(_ name: String) {
+        if let code = keys[name] { press(Key(code: code, flags: [])) }
+    }
+
+    /// Any text, emoji included, sent as Unicode in pieces of up to 20 UTF-16 units (the most one event carries).
+    static func type(_ text: String) {
+        var units = Array(text.utf16)
+        while !units.isEmpty {
+            var n = min(20, units.count)
+            if n < units.count, UTF16.isLeadSurrogate(units[n - 1]) { n -= 1 }   // never split a surrogate pair
+            let piece = Array(units.prefix(n))
+            units.removeFirst(n)
+            for down in [true, false] {
+                let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+                piece.withUnsafeBufferPointer { e?.keyboardSetUnicodeString(stringLength: $0.count, unicodeString: $0.baseAddress) }
+                e?.post(tap: .cghidEventTap)
+            }
+        }
+    }
+
+    @MainActor static func slides(_ action: String) {
+        if let k = slideKey(action, app: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) { press(k) }
+    }
+
+    /// Asks for Accessibility after Deck's one-time note, and opens its page in System Settings.
+    @MainActor static func askAccess() {
+        Task { @MainActor in
+            guard await Permission.explain(.remoteControl) else { return }
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+        }
+    }
+}

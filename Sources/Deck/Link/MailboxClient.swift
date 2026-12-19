@@ -37,6 +37,7 @@ import SwiftData
 
     /// Called at launch and after linking: does nothing until a phone is linked and a server is set.
     func startIfLinked() {
+        DirectServer.shared.start()   // the same-Wi-Fi remote needs only the key, not the server
         guard loop == nil, let key = LinkKey.load(), let server else { return }
         if bag.isEmpty { observe() }
         loop = Task { await run(key: key, server: server) }
@@ -78,6 +79,7 @@ import SwiftData
 
     func unlink() {
         LinkKey.delete()
+        DirectServer.shared.stop()
         stop()
         linked = false
         lastSync = nil

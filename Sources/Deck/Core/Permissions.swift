@@ -2,7 +2,7 @@ import AppKit
 
 /// A short note from Deck, shown once right before macOS asks for a permission, saying why.
 enum Permission: String, CaseIterable {
-    case calendar, notifications, accessibility, location, automation, audioCapture, fullDiskAccess, loginItems, keychain, adminPassword, phoneLink
+    case calendar, notifications, accessibility, location, automation, audioCapture, fullDiskAccess, loginItems, keychain, adminPassword, phoneLink, remoteControl
 
     var title: String {
         switch self {
@@ -17,6 +17,7 @@ enum Permission: String, CaseIterable {
         case .keychain: "Deck keeps one private key in your Keychain"
         case .adminPassword: "Deck needs your password to block websites"
         case .phoneLink: "Deck would like to sync with your phone"
+        case .remoteControl: "Deck needs Accessibility to use your phone as a remote"
         }
     }
 
@@ -44,6 +45,8 @@ enum Permission: String, CaseIterable {
             "Blocking websites means changing a system file, which needs your Mac password. To stop being asked, set up the helper in Focus → Block distractions."
         case .phoneLink:
             "So Deck on your phone can send and fetch your tasks, notes, focus and deadlines through the mailbox on your home server. Everything is encrypted on this Mac and your phone; the server only passes along scrambled bytes. Deck keeps the link key in your Keychain."
+        case .remoteControl:
+            "So your phone can move the pointer, click, scroll, type and change slides on this Mac. Only your linked phone can do this, on the same Wi-Fi. If you say no, music controls from the phone still work."
         }
     }
 
