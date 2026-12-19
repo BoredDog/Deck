@@ -247,6 +247,6 @@ private object Haptic {
         v.vibrate(e, feel)
     }
 
-    fun click(c: Context) = play(c, VibrationEffect.Composition.PRIMITIVE_CLICK, 1f, VibrationEffect.EFFECT_HEAVY_CLICK)
-    fun tick(c: Context) = play(c, VibrationEffect.Composition.PRIMITIVE_TICK, 0.8f, VibrationEffect.EFFECT_TICK)
+    fun click(c: Context) = play(c, VibrationEffect.Composition.PRIMITIVE_TICK, 1f, VibrationEffect.EFFECT_HEAVY_CLICK)
+    fun tick(c: Context) = play(c, VibrationEffect.Composition.PRIMITIVE_TICK, 0.5f, VibrationEffect.EFFECT_TICK)
 }
