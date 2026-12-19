@@ -9,7 +9,11 @@ import UserNotifications
 @MainActor final class Companion: ObservableObject {
     static let shared = Companion()
 
-    struct Phone: Codable, Equatable { var name: String, battery: Int, charging: Bool }
+    struct Phone: Codable, Equatable {
+        var name: String, battery: Int, charging: Bool
+        /// The phone sends texts as notifications (`notify.text`): then only those alert, not `sms.threads`. Nil from older phones.
+        var textAlerts: Bool? = nil
+    }
     struct Note: Codable, Identifiable, Equatable { var id: String, app: String, title: String, text: String, at: Date }
     struct Sms: Codable, Identifiable, Equatable { var id: String, at: Double, body: String, out: Bool }
     struct Chat: Codable, Identifiable, Equatable {
@@ -41,6 +45,8 @@ import UserNotifications
     private var asked = false
     /// This poll's phone notifications, shown by `flush()` once the whole batch is in.
     private var pending: [Note] = []
+    /// This poll's `notify.text` messages, each with its notification key as `id` (several may share one).
+    private var pendingTexts: [Note] = []
 
     private init() { load() }
 
@@ -92,6 +98,8 @@ import UserNotifications
             notes = Self.adding(n, to: notes)
             save()
             pending = pending.filter { $0.id != key } + [n]
+        case "notify.text":
+            if let n = Self.textAlert(f) { pendingTexts.append(n) }
         case "notify.remove":
             guard let key = f.key else { return }
             notes.removeAll { $0.id == key }
@@ -101,7 +109,7 @@ import UserNotifications
         case "sms.threads":
             guard let new = f.threads else { return }
             let (kept, alerts) = Self.threads(old: chats, new: new)
-            for (chat, m) in alerts {
+            for (chat, m) in alerts where Self.threadsAlert(phone) {
                 post(id: "sms-" + m.id, title: chat.title, body: m.body, info: ["sms": chat.address, "phone": true],
                      sound: true, category: Self.smsCategory)
                 Island.shared.post(IslandAlert(kind: .text, title: chat.title, body: m.body, address: chat.address, app: "Messages"))
@@ -174,6 +182,17 @@ import UserNotifications
     func reply(to address: String, _ text: String) {
         let chat = chats?.first { $0.address == address } ?? Chat(id: address, address: address, name: nil, messages: [])
         Task { if !(await sendSms(chat, text)) { post(title: "Text not sent", body: status ?? "") } }
+    }
+
+    /// Reply to a text that came as a phone notification: the phone answers through that notification, so RCS stays RCS.
+    func replyText(key: String, to: String, _ text: String) {
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        Task {
+            if !(await send("notify.reply", ["key": key, "to": to, "text": body], done: "Reply sent to \(phoneName)")) {
+                post(title: "Text not sent", body: status ?? "")
+            }
+        }
     }
 
     func sendText(_ text: String) async -> Bool {
@@ -259,7 +278,26 @@ import UserNotifications
             Island.shared.post(IslandAlert(kind: .phone, title: n.title.isEmpty ? n.app : n.title, body: n.text, app: n.app))
         }
         pending = []
+        for n in Self.banners(pendingTexts, now: .now) {
+            post(id: "text-\(n.id)-\(Link.ms(n.at))", title: n.title, body: n.text, info: ["textKey": n.id, "textTo": n.title, "phone": true],
+                 sound: true, category: Self.smsCategory)
+            Island.shared.post(IslandAlert(kind: .text, title: n.title, body: n.text, app: "Messages", replyKey: n.id))
+        }
+        pendingTexts = []
     }
+
+    /// `notify.text` as an alert (app "Messages", `id` = the notification key); nil without a key or text.
+    nonisolated private static func textAlert(_ f: Fields) -> Note? {
+        guard let key = f.key, !key.isEmpty, let text = f.text, !text.isEmpty else { return nil }
+        return Note(id: key, app: "Messages", title: f.title ?? "", text: text, at: f.at.map { Date(timeIntervalSince1970: $0 / 1000) } ?? .now)
+    }
+
+    nonisolated static func textAlert(_ plain: Data) -> Note? {
+        (try? JSONDecoder().decode(Fields.self, from: plain)).flatMap(textAlert)
+    }
+
+    /// Whether new texts in `sms.threads` alert: only while the phone doesn't send them as notifications, so a text never alerts twice.
+    nonisolated static func threadsAlert(_ phone: Phone?) -> Bool { phone?.textAlerts != true }
 
     /// What an `sms.threads` message does: the Mac's new copy (nil when the phone sent none, e.g. Texts turned off, so
     /// turning it back on starts from a fresh baseline) and the texts to show a banner for (at most 5).

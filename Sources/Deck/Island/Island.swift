@@ -49,6 +49,10 @@ struct IslandAlert: Identifiable, Equatable {
     var body = ""
     var address: String?   // a text's sender, for Reply
     var app: String?       // the phone app it came from, for the card's header
+    var replyKey: String?  // a text from a phone notification: Reply goes through that notification (notify.reply)
+
+    /// Texts can be answered from the card.
+    var canReply: Bool { kind == .text && (address != nil || replyKey != nil) }
 
     /// The card's header: the app, else where it came from.
     var source: String { app ?? ([.battery, .received, .phone].contains(kind) ? "Phone" : "Deck") }
@@ -336,7 +340,8 @@ enum IslandGeometry {
     func startReply() { panel?.allowKey = true; panel?.makeKey() }
 
     func sendReply(_ text: String) {
-        if let to = alert?.address { Companion.shared.reply(to: to, text) }
+        if let k = alert?.replyKey { Companion.shared.replyText(key: k, to: alert?.title ?? "", text) }
+        else if let to = alert?.address { Companion.shared.reply(to: to, text) }
         collapse()
     }
 
@@ -366,7 +371,7 @@ enum IslandGeometry {
         let text = a.body.isEmpty ? 0 : ceil((a.body as NSString).boundingRect(
             with: CGSize(width: IslandGeometry.cardWidth - 2 * IslandGeometry.cardPad, height: .greatestFiniteMagnitude),
             options: .usesLineFragmentOrigin, attributes: [.font: small]).height)
-        card = IslandGeometry.cardHeight(bodyHeight: min(text, 4 * line), reply: a.kind == .text && a.address != nil)
+        card = IslandGeometry.cardHeight(bodyHeight: min(text, 4 * line), reply: a.canReply)
         let mid = screen.frame.midX
         var left = screen.frame.minX + screen.frame.width * 0.38, right = screen.frame.maxX
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, AXIsProcessTrusted(),

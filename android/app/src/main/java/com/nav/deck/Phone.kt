@@ -72,6 +72,8 @@ object Phone {
         val b = c.getSystemService(BatteryManager::class.java)
         return JSONObject().put("name", Settings.Global.getString(c.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL)
             .put("battery", b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)).put("charging", b.isCharging)
+            // Texts reach the Mac as notifications (notify.text), so it stops alerting from sms.threads.
+            .put("textAlerts", textsOn(c) && notifyAccess(c))
     }
 
     // MARK: notifications
@@ -109,6 +111,7 @@ object Phone {
             prefs(c).edit().remove("smsHash").apply()
             LinkSync.post(c, "sms.threads", "threads" to JSONArray(), slot = "sms")
         }
+        LinkSync.kick(c) // a hello, so the Mac learns where text alerts now come from (`textAlerts`)
     }
 
     @Volatile private var observer: ContentObserver? = null
@@ -202,7 +205,17 @@ object Phone {
             "ring" -> if (!Relay.stale(m.optLong("at"), System.currentTimeMillis())) Ring.start(c)
             // Dismissed on the Mac (a banner closed, or its list cleared): clear it here too.
             "notify.dismiss" -> NotifyListener.dismiss((m.optJSONArray("keys")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList()) + m.optString("key"))
+            "notify.reply" -> replyText(c, m)
         }
+    }
+
+    /** A reply typed on the Mac, through the text notification's own Reply, so an RCS chat stays RCS. Never falls back to SMS. */
+    private fun replyText(c: Context, m: JSONObject) {
+        val to = m.optString("to").ifBlank { "this chat" }
+        val text = m.optString("text").trim()
+        if (text.isEmpty()) return
+        if (Relay.stale(m.optLong("at"), System.currentTimeMillis())) { notSent(c, to, "Sent from the Mac too long ago"); return }
+        NotifyListener.reply(c, m.optString("key"), text) { ok -> if (!ok) notSent(c, to, "Its notification is gone from your phone") }
     }
 
     // Sensitive: Android then hides it in its copy preview and keyboards' clipboard suggestions.
@@ -298,23 +311,56 @@ object Phone {
 class NotifyListener : NotificationListenerService() {
     private val sent = HashMap<String, String>()
     private val liveLast = HashMap<String, Pair<Long, String>>()
+    private val textLast = HashMap<String, Long>()
+    /** Each text notification's Reply action, for `notify.reply`. */
+    private val replies = HashMap<String, Notification.Action>()
 
     override fun onListenerConnected() { live = this }
     override fun onListenerDisconnected() { if (live === this) live = null }
 
     override fun onNotificationPosted(sbn: StatusBarNotification, map: RankingMap) {
         if (live(sbn)) return
-        if (!Phone.notifyOn(this) || LinkSync.link(this) == null) return
+        if (LinkSync.link(this) == null) return
         val r = Ranking().also { map.getRanking(sbn.key, it) }
         val sms = if (Phone.textsOn(this)) Telephony.Sms.getDefaultSmsPackage(this) else null
         val n = sbn.notification
-        if (!Relay.forward(sbn.packageName, n.flags, r.importance, Phone.apps(this), packageName, sms)) return
+        when (Relay.forward(sbn.packageName, n.flags, r.importance, Phone.apps(this), packageName, sms, Phone.notifyOn(this))) {
+            Relay.Route.NONE -> return
+            Relay.Route.TEXT -> { text(sbn); return }
+            Relay.Route.NOTIFY -> Unit
+        }
         val x = n.extras
         val title = x.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = (x.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: x.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty().take(500)
         if (!Relay.fresh(sent, sbn.key, title, text)) return
         val label = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString() }.getOrDefault(sbn.packageName)
         LinkSync.post(this, "notify.post", "key" to sbn.key, "app" to sbn.packageName, "appName" to label, "title" to title, "text" to text, "at" to sbn.postTime)
+    }
+
+    /** A text (SMS or RCS) from the default SMS app: its new messages as `notify.text`, and its Reply kept for `notify.reply`. */
+    private fun text(sbn: StatusBarNotification) {
+        val n = sbn.notification
+        val x = n.extras
+        n.actions?.filter { !it.remoteInputs.isNullOrEmpty() }
+            ?.let { a -> a.firstOrNull { it.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY } ?: a.firstOrNull() }
+            ?.let { replies[sbn.key] = it }
+        val group = if (x.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)) x.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString() else null
+        val user = x.getParcelable(Notification.EXTRA_MESSAGING_PERSON, android.app.Person::class.java)
+        val style = Notification.MessagingStyle.Message.getMessagesFromBundleArray(x.getParcelableArray(Notification.EXTRA_MESSAGES, android.os.Parcelable::class.java))
+        val msgs = style.map { m ->
+            val p = m.senderPerson
+            val mine = p == null && m.sender == null || p != null && user != null && (p.key != null && p.key == user.key || p.name == user.name)
+            val body = m.text?.toString()?.takeIf { it.isNotBlank() } ?: Relay.attachment(m.dataMimeType)
+            Relay.TextMsg(if (mine) null else (p?.name ?: m.sender)?.toString().orEmpty().ifBlank { "Someone" }, body.take(500), m.timestamp)
+        }.ifEmpty {
+            // No MessagingStyle: the plain title and text, as one message.
+            val t = x.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            val b = (x.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: x.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty().take(500)
+            listOf(Relay.TextMsg(t.ifBlank { "Someone" }, b, if (n.`when` > 0) n.`when` else sbn.postTime))
+        }
+        for (m in Relay.newTexts(textLast, sbn.key, msgs)) {
+            LinkSync.post(this, "notify.text", "key" to sbn.key, "title" to Relay.textTitle(m.from!!, group), "text" to m.text, "at" to m.at)
+        }
     }
 
     /** Ongoing notifications of the chosen apps become live activities on the Mac. True if this one was one. */
@@ -332,6 +378,8 @@ class NotifyListener : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        // textLast is kept: a chat's next notification may repost messages already sent.
+        replies.remove(sbn.key)
         if (liveLast.remove(sbn.key) != null) LinkSync.post(this, "live.end", "key" to sbn.key, slot = "live-${sbn.key}")
         if (sent.remove(sbn.key) != null) LinkSync.post(this, "notify.remove", "key" to sbn.key)
     }
@@ -345,6 +393,20 @@ class NotifyListener : NotificationListenerService() {
             // On the main thread, where the listener's callbacks use `sent` too.
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 for (k in keys.filter { it.isNotEmpty() }) { l.sent.remove(k); runCatching { l.cancelNotification(k) } }
+            }
+        }
+
+        /** Sends `text` through that text notification's Reply. `done(false)` when the notification or its Reply is gone. */
+        fun reply(c: Context, key: String, text: String, done: (Boolean) -> Unit) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                val l = live
+                val a = l?.replies?.get(key)?.takeIf { runCatching { l.activeNotifications }.getOrNull().orEmpty().any { it.key == key } }
+                done(a != null && runCatching {
+                    val i = Intent()
+                    android.app.RemoteInput.addResultsToIntent(a.remoteInputs, i, Bundle().apply { a.remoteInputs.forEach { putCharSequence(it.resultKey, text) } })
+                    android.app.RemoteInput.setResultsSource(i, android.app.RemoteInput.SOURCE_FREE_FORM_INPUT)
+                    a.actionIntent.send(c, 0, i)
+                }.isSuccess)
             }
         }
     }

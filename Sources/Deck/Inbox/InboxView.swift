@@ -87,6 +87,7 @@ final class InboxNotifications: NSObject, UNUserNotificationCenterDelegate {
         let info = response.notification.request.content.userInfo
         let path = info["file"] as? String, reveal = info["reveal"] as? String, link = info["url"] as? String
         let sms = info["sms"] as? String, phone = info["phone"] != nil
+        let textKey = info["textKey"] as? String, textTo = info["textTo"] as? String ?? ""
         let reply = (response as? UNTextInputNotificationResponse)?.userText
         if response.actionIdentifier == UNNotificationDismissActionIdentifier {
             let key = response.notification.request.identifier
@@ -99,7 +100,9 @@ final class InboxNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                if let sms, let reply {
+                if let textKey, let reply {
+                    Companion.shared.replyText(key: textKey, to: textTo, reply)
+                } else if let sms, let reply {
                     Companion.shared.reply(to: sms, reply)
                 } else if let url = link.flatMap(Companion.webURL) {
                     NSWorkspace.shared.open(url)

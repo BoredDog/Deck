@@ -10,23 +10,67 @@ import org.json.JSONObject
 
 class RelayTests {
     private val on = setOf("com.whatsapp", "com.google.android.apps.messaging")
-    private fun fwd(app: String = "com.whatsapp", flags: Int = 0, importance: Int = NotificationManager.IMPORTANCE_DEFAULT, sms: String? = null) =
-        Relay.forward(app, flags, importance, on, "com.nav.deck", sms)
+    private fun fwd(app: String = "com.whatsapp", flags: Int = 0, importance: Int = NotificationManager.IMPORTANCE_DEFAULT, sms: String? = null, notifyOn: Boolean = true) =
+        Relay.forward(app, flags, importance, on, "com.nav.deck", sms, notifyOn)
 
     @Test fun notificationFilter() {
-        assertTrue(fwd())
-        assertTrue(fwd(importance = NotificationManager.IMPORTANCE_HIGH))
-        assertFalse(fwd(app = "com.spotify.music")) // not turned on
-        assertFalse(Relay.forward("com.nav.deck", 0, 3, on + "com.nav.deck", "com.nav.deck", null)) // never Deck itself
-        assertFalse(fwd(flags = Notification.FLAG_ONGOING_EVENT))
-        assertFalse(fwd(flags = Notification.FLAG_FOREGROUND_SERVICE))
-        assertFalse(fwd(flags = Notification.FLAG_GROUP_SUMMARY))
-        assertTrue(fwd(flags = Notification.FLAG_AUTO_CANCEL))
-        assertFalse(fwd(importance = NotificationManager.IMPORTANCE_LOW))
-        assertFalse(fwd(importance = NotificationManager.IMPORTANCE_MIN))
-        // The default SMS app is skipped only while Texts on Mac is on (it sends its own alerts).
-        assertTrue(fwd(app = "com.google.android.apps.messaging"))
-        assertFalse(fwd(app = "com.google.android.apps.messaging", sms = "com.google.android.apps.messaging"))
+        val notify = Relay.Route.NOTIFY
+        val none = Relay.Route.NONE
+        assertEquals(notify, fwd())
+        assertEquals(notify, fwd(importance = NotificationManager.IMPORTANCE_HIGH))
+        assertEquals(none, fwd(app = "com.spotify.music")) // not turned on
+        assertEquals(none, Relay.forward("com.nav.deck", 0, 3, on + "com.nav.deck", "com.nav.deck", null, true)) // never Deck itself
+        assertEquals(none, fwd(flags = Notification.FLAG_ONGOING_EVENT))
+        assertEquals(none, fwd(flags = Notification.FLAG_FOREGROUND_SERVICE))
+        assertEquals(none, fwd(flags = Notification.FLAG_GROUP_SUMMARY))
+        assertEquals(notify, fwd(flags = Notification.FLAG_AUTO_CANCEL))
+        assertEquals(none, fwd(importance = NotificationManager.IMPORTANCE_LOW))
+        assertEquals(none, fwd(importance = NotificationManager.IMPORTANCE_MIN))
+        assertEquals(none, fwd(notifyOn = false)) // Notifications on Mac is off
+        // Texts on Mac off: the SMS app is just another app you may have chosen.
+        assertEquals(notify, fwd(app = "com.google.android.apps.messaging"))
+    }
+
+    @Test fun defaultSmsAppGoesAsTexts() {
+        val sms = "com.google.android.apps.messaging"
+        assertEquals(Relay.Route.TEXT, fwd(app = sms, sms = sms))
+        // Even when it isn't a chosen app, and with Notifications on Mac off.
+        assertEquals(Relay.Route.TEXT, Relay.forward(sms, 0, 3, emptySet(), "com.nav.deck", sms, false))
+        // A muted chat (quiet) or a group summary is not a text.
+        assertEquals(Relay.Route.NONE, fwd(app = sms, sms = sms, importance = NotificationManager.IMPORTANCE_LOW))
+        assertEquals(Relay.Route.NONE, fwd(app = sms, sms = sms, flags = Notification.FLAG_GROUP_SUMMARY))
+    }
+
+    @Test fun onlyNewestUnsentTexts() {
+        val last = HashMap<String, Long>()
+        val m = { from: String?, text: String, at: Long -> Relay.TextMsg(from, text, at) }
+        // First sight of a chat with history: only the newest message.
+        val first = listOf(m("Sam", "old", 1), m("Sam", "older reply", 2), m("Sam", "hi", 3))
+        assertEquals(listOf(m("Sam", "hi", 3)), Relay.newTexts(last, "k", first))
+        // Messages reposts the whole chat with one more: only that one.
+        assertEquals(listOf(m("Sam", "you there?", 4)), Relay.newTexts(last, "k", first + m("Sam", "you there?", 4)))
+        // The same again (an update with nothing new): nothing.
+        assertTrue(Relay.newTexts(last, "k", first + m("Sam", "you there?", 4)).isEmpty())
+        // Two new at once: both, oldest first.
+        val two = first + m("Sam", "you there?", 4) + m("Sam", "a", 5) + m("Sam", "b", 6)
+        assertEquals(listOf("a", "b"), Relay.newTexts(last, "k", two).map { it.text })
+        // Your own reply is never sent, but counts as seen.
+        assertTrue(Relay.newTexts(last, "k", two + m(null, "yes", 7)).isEmpty())
+        assertEquals(listOf("ok"), Relay.newTexts(last, "k", two + m(null, "yes", 7) + m("Sam", "ok", 8)).map { it.text })
+        // Another chat is separate; an empty or blank one sends nothing.
+        assertEquals(listOf("hey"), Relay.newTexts(last, "k2", listOf(m("Ana", "hey", 2))).map { it.text })
+        assertTrue(Relay.newTexts(last, "k3", emptyList()).isEmpty())
+        assertTrue(Relay.newTexts(last, "k4", listOf(m("Ana", " ", 9))).isEmpty())
+    }
+
+    @Test fun textTitles() {
+        assertEquals("Sam", Relay.textTitle("Sam", null))
+        assertEquals("Sam in Family", Relay.textTitle("Sam", "Family"))
+        assertEquals("Sam", Relay.textTitle("Sam", "Sam"))
+        assertEquals("Photo", Relay.attachment("image/jpeg"))
+        assertEquals("Video", Relay.attachment("video/mp4"))
+        assertEquals("Attachment", Relay.attachment("text/x-vcard"))
+        assertEquals("", Relay.attachment(null))
     }
 
     @Test fun sameUpdateIsNotResent() {
