@@ -264,12 +264,12 @@ private struct AlertMorph: View {
                     Spacer(minLength: 0)
                     Text("now").font(F.ui(11)).foregroundStyle(C.muted)
                 }
-                .frame(height: 14).padding(.bottom, 6).transition(.opacity)
+                .frame(height: 14).padding(.bottom, 6).transition(.late)
             }
             Text(alert.title).font(F.ui(12, medium: true)).lineLimit(1)
                 .frame(width: expanded ? nil : side, alignment: expanded ? .leading : .trailing)
             if !expanded {
-                Circle().fill(C.lime).frame(width: 5, height: 5).padding(.horizontal, IslandGeometry.dotGap - 2.5).transition(.opacity)
+                Circle().fill(C.lime).frame(width: 5, height: 5).padding(.horizontal, IslandGeometry.dotGap - 2.5).transition(.late)
             }
             Text(alert.body).font(F.ui(12)).foregroundStyle(C.text2).lineLimit(expanded ? 4 : 1)
                 .fixedSize(horizontal: false, vertical: expanded)
@@ -283,7 +283,7 @@ private struct AlertMorph: View {
                         Button("Reply") { island.startReply(); replying = true; typing = true }.buttonStyle(.pill)
                     }
                 }
-                .frame(height: 26).padding(.top, 8).transition(.opacity)
+                .frame(height: 26).padding(.top, 8).transition(.late)
             }
         }
         .padding(.horizontal, expanded ? IslandGeometry.cardPad : IslandGeometry.edge)
@@ -307,8 +307,8 @@ private struct MusicMorph: View {
             HStack(spacing: expanded ? 12 : 6) {
                 IslandArt(size: expanded ? 48 : 14)
                 VStack(alignment: .leading, spacing: 2) {
-                    Marquee(text: title, size: expanded ? 13 : 11).frame(height: expanded ? 17 : 14).opacity(playing || expanded ? 1 : 0.6)
-                    if expanded { Text(artist).font(F.label).foregroundStyle(C.text2).lineLimit(1).transition(.opacity) }
+                    Marquee(text: title, size: 12).frame(height: 15).opacity(playing || expanded ? 1 : 0.6)
+                    if expanded { Text(artist).font(F.label).foregroundStyle(C.text2).lineLimit(1).transition(.late) }
                 }
                 if !expanded {
                     Group {
@@ -320,7 +320,7 @@ private struct MusicMorph: View {
                             .buttonStyle(.plain).accessibilityLabel("Play")
                         }
                     }
-                    .transition(.opacity)
+                    .transition(.late)
                 }
             }
             if expanded {
@@ -342,7 +342,7 @@ private struct MusicMorph: View {
                         Image(systemName: "speaker.wave.3.fill").font(.system(size: 9)).foregroundStyle(C.text2)
                     }
                 }
-                .transition(.opacity)
+                .transition(.late)
             }
         }
         .padding(.horizontal, expanded ? IslandGeometry.cardPad : 8)
@@ -407,3 +407,11 @@ struct IslandSettings: View {
     }
 }
 
+extension AnyTransition {
+    /// For parts that exist in only one size of the pill: they fade in once the shape has nearly reached its new size
+    /// and vanish at once when it starts to change, so they never float in the wrong place mid-animation.
+    static var late: AnyTransition {
+        .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.18).delay(0.2)),
+                    removal: .opacity.animation(.easeIn(duration: 0.06)))
+    }
+}
