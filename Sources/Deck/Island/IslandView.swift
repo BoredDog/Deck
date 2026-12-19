@@ -128,32 +128,34 @@ private struct Marquee: View {
     let text: String
     var size: CGFloat = 11
     @State private var offset: CGFloat = 0
-    @State private var overflow: CGFloat = 0
+    @State private var textWidth: CGFloat = 0
+    @State private var boxWidth: CGFloat = 0
+    private var overflow: CGFloat { max(0, textWidth - boxWidth) }
 
+    // No GeometryReader: text inside one doesn't follow the pill's grow animation, so it slid under the artwork.
     var body: some View {
-        GeometryReader { g in
-            Text(text).font(F.ui(size, medium: true)).lineLimit(1).fixedSize()
-                .offset(x: offset)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { overflow = max(0, $0 - g.size.width) }
-                .frame(maxHeight: .infinity)
-        }
-        .clipped()
-        .task(id: "\(text)|\(overflow)") {
-            // A long title keeps scrolling so all of it can be read: rest, glide to the end, rest, glide back.
-            offset = 0
-            guard overflow > 0 else { return }
-            let d = Double(overflow) / 25
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled else { return }
-                withAnimation(.linear(duration: d)) { offset = -overflow }
-                try? await Task.sleep(for: .seconds(d + 1.5))
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.5)) { offset = 0 }
-                try? await Task.sleep(for: .seconds(0.5))
+        Text(text).font(F.ui(size, medium: true)).lineLimit(1).fixedSize()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
+            .offset(x: offset)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { boxWidth = $0 }
+            .clipped()
+            .task(id: "\(text)|\(overflow)") {
+                // A long title keeps scrolling so all of it can be read: rest, glide to the end, rest, glide back.
+                offset = 0
+                guard overflow > 0 else { return }
+                let d = Double(overflow) / 25
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.linear(duration: d)) { offset = -overflow }
+                    try? await Task.sleep(for: .seconds(d + 1.5))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeInOut(duration: 0.5)) { offset = 0 }
+                    try? await Task.sleep(for: .seconds(0.5))
+                }
             }
-        }
-        .accessibilityLabel(text)
+            .accessibilityLabel(text)
     }
 }
 

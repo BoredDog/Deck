@@ -199,6 +199,9 @@ class Uploader(private val base: String, private val token: String, private val 
 
     private fun enc(s: String) = URLEncoder.encode(s, Charsets.UTF_8).replace("+", "%20")
 
+    /** Asks about a name that's never uploaded, so nothing is stored: Done when backups work, else what's wrong. Throws when unreachable. */
+    fun check(): Reply = request("GET", "status", "check", "").let { (code, body) -> if (code == 200) Reply.Done else BackupPlan.reply(code, body) }
+
     private fun request(method: String, what: String, path: String, query: String, body: InputStream? = null, len: Long = 0): Pair<Int, String> {
         val conn = URL("$base/v1/backup/$what?device=${enc(device)}&path=${enc(path)}$query").openConnection() as HttpURLConnection
         try {

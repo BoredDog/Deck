@@ -338,6 +338,13 @@ object Backup {
 
     private fun show(t: Tally?, p: String? = problem) = main.post { live = t; problem = p }
 
+    /** Blocking. Replaces the last run's problem with what the server says now (the screen calls it each time it opens). */
+    fun recheck(c: Context) {
+        val up = uploader(c) ?: return
+        val r = try { up.check() } catch (e: Exception) { Reply.Retry }
+        main.post { if (live == null) problem = if (r == Reply.Done) null else problemText(r) }
+    }
+
     /** Uploads new photos and videos, oldest first, from the checkpoint on. Stops cleanly when Android stops it; the next run resumes. */
     class PhotoWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         override suspend fun doWork(): Result {

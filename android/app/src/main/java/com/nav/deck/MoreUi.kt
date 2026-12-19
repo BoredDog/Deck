@@ -338,6 +338,7 @@ private fun BackupSection(resumes: Int) {
     LaunchedEffect(resumes, on, all, some, running == null) {
         all = Backup.allPhotos(ctx)
         some = Backup.somePhotos(ctx)
+        if (on && running == null) withContext(Dispatchers.IO) { Backup.recheck(ctx) }
         if (on && running == null && (all || some)) counted = withContext(Dispatchers.IO) { runCatching { Backup.tally(ctx) }.getOrNull() }
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
