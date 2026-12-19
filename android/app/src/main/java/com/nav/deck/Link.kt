@@ -142,8 +142,12 @@ object Sync {
         return queue.filterNot(::same) + op
     }
 
-    /** Not yet taken by the Mac. */
-    fun unsent(queue: List<JSONObject>) = queue.filter { !it.has("sent") }
+    /** Not yet taken by the Mac, and not held back (`after`, so Undo has time to take it back first). */
+    fun unsent(queue: List<JSONObject>, now: Long = System.currentTimeMillis()) = queue.filter { !it.has("sent") && it.optLong("after") <= now && !stale(it, now) }
+
+    /** A focus or music command that couldn't go out for 10 minutes: too late to be what you want now. */
+    fun stale(o: JSONObject, now: Long = System.currentTimeMillis()) =
+        o.optString("type").let { it.startsWith("focus.") || it.startsWith("media.") } && now - o.optLong("at", now) > 600_000
 
     /** After the Mac took `sent`: those ops are stamped with when they went out, and stay on screen until [shown] drops them. */
     fun sent(queue: List<JSONObject>, sent: List<JSONObject>, at: Long): List<JSONObject> {
@@ -151,10 +155,17 @@ object Sync {
         return queue.onEach { if (it.getString("id") in ids) it.put("sent", at) }
     }
 
-    /** Drops sent ops once a snapshot built after they went out arrives: it already shows them, so nothing flickers back. */
-    /** Note ops are dropped by the `notes` message instead (`notes` = true), as notes travel in their own message. */
-    fun shown(queue: List<JSONObject>, snapshotAt: Long, notes: Boolean = false) =
-        queue.filter { !it.has("sent") || it.getLong("sent") >= snapshotAt || it.optString("type").startsWith("note.") != notes }
+    /**
+     * Drops the ops the Mac says it applied (`applied`, from a snapshot, or from a `notes` message with `notes` = true: note ops
+     * travel in their own message). An op sent over a day ago and never acknowledged is dropped too, so none stays drawn forever.
+     */
+    fun acked(queue: List<JSONObject>, applied: Set<String>, notes: Boolean = false, now: Long = System.currentTimeMillis()) =
+        queue.filterNot { o ->
+            o.optString("type").startsWith("note.") == notes &&
+                (o.getString("id") in applied || (o.has("sent") && now - o.getLong("sent") > 86_400_000) || (!o.has("sent") && stale(o, now)))
+        }
+
+    fun ids(o: JSONObject): Set<String> = o.optJSONArray("applied")?.let { a -> List(a.length()) { a.optString(it) }.toSet() } ?: emptySet()
 
     fun list(a: JSONArray?): List<JSONObject> = if (a == null) emptyList() else List(a.length()) { a.getJSONObject(it) }
 }
@@ -171,11 +182,15 @@ data class Deadline(
     fun item() = Moodle.Item(key, title, courseName.ifEmpty { course }, Instant.ofEpochMilli(due))
 }
 
-/** `endsAt` is on the phone's clock: when the snapshot arrived plus `remaining`. Null unless ticking. */
+/** `remaining` is as of the snapshot; `gotAt` is when it arrived on `SystemClock.elapsedRealtime()` (-1 if unknown). */
 data class Focus(
-    val running: Boolean, val paused: Boolean, val phase: String, val endsAt: Long?,
-    val remaining: Int, val todayMinutes: Int, val streak: Int,
-)
+    val running: Boolean, val paused: Boolean, val phase: String,
+    val remaining: Int, val todayMinutes: Int, val streak: Int, val gotAt: Long = -1,
+) {
+    /** Seconds left at `now` (elapsedRealtime): counts down from arrival, frozen when paused. */
+    fun left(now: Long): Long =
+        if (!running || paused || gotAt < 0 || now < gotAt) remaining.toLong() else maxOf(0, remaining - (now - gotAt) / 1000)
+}
 
 /** What the Mac is playing. `volume` is the Mac's output volume, 0–100. */
 data class Media(val title: String, val artist: String, val app: String, val playing: Boolean, val volume: Int)
@@ -183,20 +198,19 @@ data class Media(val title: String, val artist: String, val app: String, val pla
 /** The Mac's state as of the last snapshot (docs/sync.md "Snapshot"). */
 data class Snapshot(
     val at: Long, val mac: String, val tasks: List<Task>, val deadlines: List<Deadline>, val inbox: List<String>, val focus: Focus,
-    val media: Media? = null, val events: List<Happening> = emptyList(),
+    val media: Media? = null, val events: List<Happening> = emptyList(), val applied: Set<String> = emptySet(),
 ) {
     companion object {
-        val EMPTY = Snapshot(0, "", emptyList(), emptyList(), emptyList(), Focus(false, false, "focus", null, 0, 0, 0))
+        val EMPTY = Snapshot(0, "", emptyList(), emptyList(), emptyList(), Focus(false, false, "focus", 0, 0, 0))
 
         // Android's org.json turns a JSON null into "null" for optString, so nulls are checked first.
         private fun JSONObject.str(k: String) = if (isNull(k)) "" else optString(k)
         private fun JSONObject.long(k: String) = if (isNull(k)) null else getLong(k)
 
-        /** `got` is when the phone received it (added on arrival): the countdown runs from then, so the clocks needn't agree. */
+        /** `gotE` is when the phone received it (elapsedRealtime, added on arrival): the countdown runs from then, so the clocks needn't agree. */
         fun parse(text: String): Snapshot {
             val o = JSONObject(text)
             val f = o.optJSONObject("focus")
-            val got = o.optLong("got", o.optLong("at"))
             return Snapshot(
                 at = o.optLong("at"),
                 mac = o.str("mac"),
@@ -207,15 +221,15 @@ data class Snapshot(
                 },
                 inbox = o.optJSONArray("inbox")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList(),
                 focus = f?.let {
-                    val ticking = it.optBoolean("running") && !it.optBoolean("paused")
-                    Focus(it.optBoolean("running"), it.optBoolean("paused"), it.str("phase"), if (ticking) got + it.optInt("remaining") * 1000L else null,
-                        it.optInt("remaining"), it.optInt("todayMinutes"), it.optInt("streak"))
+                    Focus(it.optBoolean("running"), it.optBoolean("paused"), it.str("phase"),
+                        it.optInt("remaining"), it.optInt("todayMinutes"), it.optInt("streak"), o.optLong("gotE", -1))
                 } ?: EMPTY.focus,
                 media = o.optJSONObject("media")?.let { Media(it.str("title"), it.str("artist"), it.str("app"), it.optBoolean("playing"), it.optInt("volume")) },
                 events = Sync.list(o.optJSONArray("events")).map {
                     Happening(it.str("title").ifBlank { "(No title)" }, Instant.ofEpochMilli(it.getLong("start")), Instant.ofEpochMilli(it.getLong("end")),
                         it.optBoolean("allDay"), it.str("calendar"), color(it.str("color")))
                 },
+                applied = Sync.ids(o),
             )
         }
 
@@ -229,7 +243,7 @@ data class Snapshot(
             "- ${stamp.format(Instant.ofEpochMilli(at).atZone(zone))}  $text"
     }
 
-    /** The snapshot with your ops on top (unsent, or sent but not in a snapshot yet), so the screen shows your changes straight away. */
+    /** The snapshot with your ops on top (unsent, or sent but not acknowledged yet), so the screen shows your changes straight away. */
     fun with(ops: List<JSONObject>): Snapshot = ops.fold(this) { s, o -> s.applying(o) }
 
     private fun applying(o: JSONObject): Snapshot = when (o.optString("type")) {
@@ -242,10 +256,9 @@ data class Snapshot(
             copy(deadlines = deadlines + Deadline("${o.getString("title")}|${due / 1000}", o.getString("title"), course, course, due, o.str("kind"), "notStarted"))
         }
         "deadline.progress" -> copy(deadlines = deadlines.map { if (it.key == o.getString("key")) it.copy(progress = o.getString("progress")) else it })
-        "focus.start" -> o.getInt("minutes").let { m ->
-            copy(focus = focus.copy(running = true, paused = false, phase = "focus", endsAt = o.getLong("at") + m * 60_000L, remaining = m * 60))
-        }
-        "focus.stop" -> copy(focus = focus.copy(running = false, paused = false, endsAt = null))
+        // Until the Mac confirms: the full time shown, frozen (gotAt -1); its snapshot then takes over the countdown.
+        "focus.start" -> copy(focus = focus.copy(running = true, paused = false, phase = "focus", remaining = o.getInt("minutes") * 60, gotAt = -1))
+        "focus.stop" -> copy(focus = focus.copy(running = false, paused = false))
         "media.toggle" -> copy(media = media?.copy(playing = !media.playing))
         "media.volume" -> copy(media = media?.copy(volume = o.getInt("value")))
         else -> this

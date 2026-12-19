@@ -51,35 +51,75 @@ class DocScanTests {
         assertFalse("concave", DocGeom.valid(floatArrayOf(0f, 0f, 600f, 0f, 300f, 100f, 0f, 400f), 640, 480))
     }
 
-    @Test fun smoothingAndSteadiness() {
+    private fun shift(q: FloatArray, dx: Float, dy: Float = 0f) = FloatArray(8) { q[it] + if (it % 2 == 0) dx else dy }
+
+    @Test fun steadyAfterHalfASecond() {
         val t = CornerTracker()
         assertEquals(Seen.NONE, t.update(det(page, score = 0.25f), 640, 480, 0))
         assertEquals(Seen.MOVING, t.update(det(page), 640, 480, 0))
-        for (ms in 100L..500L step 100) assertEquals(Seen.MOVING, t.update(det(page), 640, 480, ms))
-        assertEquals(Seen.STEADY, t.update(det(page), 640, 480, 600))
+        for (ms in 100L..400L step 100) assertEquals(Seen.MOVING, t.update(det(page), 640, 480, ms))
+        assertEquals(0.8f, t.progress, 1e-6f)
+        assertEquals(Seen.STEADY, t.update(det(page), 640, 480, 500))
+        assertEquals(1f, t.progress, 0f)
         // The same page with its corners named from TR: matched, not spun.
-        val shifted = FloatArray(8) { page[(it + 2) % 8] }
-        assertEquals(Seen.STEADY, t.update(det(shifted), 640, 480, 700))
+        val named = FloatArray(8) { page[(it + 2) % 8] }
+        assertEquals(Seen.STEADY, t.update(det(named), 640, 480, 600))
         assertArrayEquals(page, t.quad, 1e-3f)
-        // Moved 30 px: smoothed half-way (α 0.5), more than 1% of the diagonal, so not steady any more.
-        val moved = FloatArray(8) { page[it] + if (it % 2 == 0) 30f else 0f }
-        assertEquals(Seen.MOVING, t.update(det(moved), 640, 480, 800))
-        assertEquals(page[0] + 15f, t.quad!![0], 1e-3f)
-        assertEquals(Seen.CUT_OFF, t.update(det(moved, vis = 0.3f), 640, 480, 900))
+        // 5 px of jitter (0.6% of the diagonal) is smoothed away and stays steady.
+        assertEquals(Seen.STEADY, t.update(det(shift(page, 5f)), 640, 480, 700))
     }
 
-    @Test fun capturedOnceUntilThePageLeaves() {
+    @Test fun jumpsSnapAndSmallMovesAreSmoothed() {
         val t = CornerTracker()
         t.update(det(page), 640, 480, 0)
+        t.update(det(shift(page, 20f)), 640, 480, 100) // 2.5% of the diagonal: smoothed (alpha 0.35)
+        assertEquals(page[0] + 7f, t.quad!![0], 1e-3f)
+        val far = shift(page, 60f) // 7.5%: a new position, followed at once, and the wait starts over
+        assertEquals(Seen.MOVING, t.update(det(far), 640, 480, 200))
+        assertArrayEquals(far, t.quad, 1e-3f)
+        assertEquals(0f, t.progress, 0.21f)
+    }
+
+    @Test fun twoDroppedFramesAreForgiven() {
+        val t = CornerTracker()
+        for (ms in 0L..500L step 100) t.update(det(page), 640, 480, ms)
+        assertEquals(Seen.STEADY, t.update(null, 640, 480, 600))
+        assertEquals(Seen.STEADY, t.update(null, 640, 480, 700))
+        assertEquals(Seen.STEADY, t.update(det(page), 640, 480, 800))
+        // Three in a row: the wait starts over, the outline stays for now.
+        t.update(null, 640, 480, 900); t.update(null, 640, 480, 1000)
+        assertEquals(Seen.MOVING, t.update(null, 640, 480, 1100))
+        assertEquals(0f, t.progress, 0f)
+        assertEquals(Seen.MOVING, t.update(det(page), 640, 480, 1200))
+    }
+
+    @Test fun cutOffMeansACornerAtTheEdge() {
+        val t = CornerTracker()
+        // The model's visibility output is ignored: a page well inside the frame is never "cut off".
+        assertEquals(Seen.MOVING, t.update(det(page, vis = 0.1f), 640, 480, 0))
+        val edge = floatArrayOf(5f, 80f, 540f, 60f, 560f, 420f, 80f, 400f) // 5 px from the left edge, 2% of 640 is 12.8
+        assertEquals(Seen.CUT_OFF, CornerTracker().update(det(edge), 640, 480, 0))
+        assertEquals(Seen.MOVING, CornerTracker().update(det(floatArrayOf(14f, 80f, 540f, 60f, 560f, 420f, 80f, 400f)), 640, 480, 0))
+    }
+
+    @Test fun capturedOnceUntilThePageMovesOrLeaves() {
+        val t = CornerTracker()
+        assertTrue("armed from the start", t.armed)
+        for (ms in 0L..500L step 100) t.update(det(page), 640, 480, ms)
         t.captured()
         assertFalse(t.armed)
-        // No frames for a while (the adjust screen), then the same page: still not armed.
+        // The same page again after the adjust screen, a 5% shift: still not armed.
         t.update(det(page), 640, 480, 5000)
+        t.update(det(shift(page, 40f)), 640, 480, 5100)
         assertFalse(t.armed)
-        // A brief miss keeps the outline; 300 ms of misses means it's gone, and arms again.
-        assertEquals(Seen.MOVING, t.update(null, 640, 480, 5100))
-        assertTrue(t.quad != null)
-        assertEquals(Seen.NONE, t.update(null, 640, 480, 5400))
+        // Moved more than 15% of the diagonal (120 px) from where it was taken: armed again.
+        t.update(det(shift(page, 130f)), 640, 480, 5200)
+        assertTrue(t.armed)
+        t.captured()
+        // Gone for 500 ms: armed again, outline cleared.
+        for (ms in listOf(6000L, 6100L, 6200L)) t.update(null, 640, 480, ms)
+        assertFalse(t.armed)
+        assertEquals(Seen.NONE, t.update(null, 640, 480, 6500))
         assertTrue(t.armed)
         assertEquals(null, t.quad)
     }

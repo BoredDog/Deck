@@ -85,10 +85,11 @@ class ListsTests {
     @Test fun noteOpsWaitForTheNotesMessage() {
         val note = Sync.noteSave("Plan.md", null, "", "Plan", "v1", 3).put("sent", 100L)
         val task = Sync.taskDone("t").put("sent", 100L)
-        val afterSnapshot = Sync.shown(listOf(note, task), 200)
+        val ids = setOf(note.getString("id"), task.getString("id"))
+        val afterSnapshot = Sync.acked(listOf(note, task), ids, now = 200)
         assertEquals(listOf(note), afterSnapshot)
-        assertTrue(Sync.shown(afterSnapshot, 200, notes = true).isEmpty())
-        assertEquals("an older notes message keeps it", 1, Sync.shown(listOf(note), 50, notes = true).size)
+        assertTrue(Sync.acked(afterSnapshot, ids, notes = true, now = 200).isEmpty())
+        assertEquals("a notes message without its id keeps it", 1, Sync.acked(listOf(note), emptySet(), notes = true, now = 200).size)
     }
 
     // MARK: schedule

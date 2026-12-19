@@ -105,8 +105,8 @@ enum Link {
         case noteSave(id: String?, local: String?, title: String, body: String, base: Int64)
         case noteDelete(id: String?, local: String?, base: Int64)
 
-        /// Focus and media ops act on the Mac right now, so they go stale fast.
-        var isFocus: Bool {
+        /// Only worth running right away: a late one would surprise you.
+        var live: Bool {
             switch self {
             case .focusStart, .focusStop, .mediaToggle, .mediaNext, .mediaPrevious, .mediaVolume: true
             default: false
@@ -156,19 +156,24 @@ enum Link {
     }
 
     /// The ops to run now: understood and not applied before. Every id is remembered (the last 1000),
-    /// so an op the phone resends after a lost reply is skipped. A focus start or stop over a minute old
-    /// (or without `at`) is skipped too, and so is a media op: it would surprise you now, and the phone shows the real timer after the next snapshot.
+    /// so an op the phone resends after a lost reply is skipped. The newest 200 ids go back in every snapshot as `applied`.
+    /// Focus and music commands over 10 minutes old (sent while the Mac slept) are acknowledged but not run;
+    /// 10 minutes is far more than any clock difference between the devices.
     static func fresh(_ ops: [Incoming], seen: inout [String], now: Date = .now) -> [Op] {
         var out: [Op] = []
         for o in ops {
             guard let id = o.id, !seen.contains(id) else { continue }
             seen.append(id)
-            guard let op = o.op, !op.isFocus || Double(ms(now)) - (o.at ?? 0) <= 60_000 else { continue }
+            guard let op = o.op else { continue }
+            if op.live, let at = o.at, now.timeIntervalSince1970 - at / 1000 > 600 { continue }
             out.append(op)
         }
         if seen.count > 1000 { seen.removeFirst(seen.count - 1000) }
         return out
     }
+
+    /// The ids the phone may drop from its pending list: the last 200 applied.
+    static func applied() -> [String] { Array((UserDefaults.standard.stringArray(forKey: seenKey) ?? []).suffix(200)) }
 
     /// A deadline's id across both devices.
     static func key(sourceUID: String?, title: String, due: Date) -> String {
@@ -208,7 +213,7 @@ enum Link {
     /// The reply: this Mac's state after the ops ran, as docs/sync.md lays it out.
     static func snapshot(now: Date, mac: String, tasks: [PlanTask], deadlines: [Deadline], inbox: String,
                          focus: FocusState, sessions: [(start: Date, minutes: Int)], media: Any = NSNull(),
-                         events: [[String: Any]] = [], cal: Calendar = .current) -> [String: Any] {
+                         events: [[String: Any]] = [], applied: [String] = [], cal: Calendar = .current) -> [String: Any] {
         let weekEnd = cal.date(byAdding: .day, value: 8, to: cal.startOfDay(for: now))!
         let dated = tasks.filter { $0.due.map { $0 < weekEnd } ?? false }.sorted { $0.due! < $1.due! }
         let later = tasks.filter { $0.due.map { $0 >= weekEnd } ?? false }.sorted { $0.due! < $1.due! }
@@ -227,7 +232,7 @@ enum Link {
             "focus": ["running": focus.running, "paused": focus.paused, "phase": focus.rest ? "rest" : "focus",
                       "endsAt": ticking ? ms(now + Double(focus.remaining)) : NSNull(), "remaining": focus.remaining,
                       "todayMinutes": today, "streak": Days.streak(sessions.map(\.start), today: now, cal: cal)] as [String: Any],
-            "media": media, "events": events,
+            "media": media, "events": events, "applied": applied,
         ]
     }
 
@@ -260,7 +265,7 @@ enum Link {
                             inbox: NoteFiles.read(NoteFiles.inboxURL) ?? "",
                             focus: FocusState(running: t.running, paused: t.paused, rest: t.phase == .rest, remaining: t.remaining),
                             sessions: sessions, media: NowPlaying.live.value.map { media($0, volume: SystemVolume.get()) } ?? NSNull(),
-                            events: events())
+                            events: events(), applied: applied())
     }
 
     /// The snapshot's `media`: what's playing and the output volume, or null when nothing is.

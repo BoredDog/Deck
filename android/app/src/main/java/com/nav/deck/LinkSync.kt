@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,9 @@ object LinkSync {
     val wake = Channel<Unit>(Channel.CONFLATED)
     /** When the last `ops` message (or hello) reached the mailbox, so the service knows when the next hello is due. */
     @Volatile var sentAt = 0L
+        private set
+    /** Bumped (on the main thread) when a snapshot arrives; pull-to-refresh waits for it. */
+    var arrivals by mutableIntStateOf(0)
         private set
 
     private fun prefs(c: Context) = c.getSharedPreferences("deck", Context.MODE_PRIVATE)
@@ -142,7 +146,7 @@ object LinkSync {
 
     fun snapshot(c: Context): Snapshot? = synchronized(files) { runCatching { read(c, "snapshot.json")?.let(Snapshot::parse) }.getOrNull() }
 
-    /** The snapshot with your ops on top (see `Sync.shown`). Null until the Mac has answered once: empty tiles would look like "nothing to do". */
+    /** The snapshot with your ops on top (see `Sync.acked`). Null until the Mac has answered once: empty tiles would look like "nothing to do". */
     fun view(c: Context): Snapshot? = snapshot(c)?.with(ops(c))
 
     /** The Mac's notes with your unconfirmed edits on top. Null until the Mac has sent them once. */
@@ -191,8 +195,9 @@ object LinkSync {
         return null
     }
 
-    /** Queues a change and sends it after `wait` ms; another change in that time pushes the send back. */
+    /** Queues a change and sends it after `wait` ms. The op is held back that long, whatever else sends in between, so Undo can still take it back. */
     fun queue(c: Context, op: JSONObject, wait: Long = 1000) {
+        if (wait > 0) op.put("after", System.currentTimeMillis() + wait)
         synchronized(files) { write(c, "ops.json", JSONArray(Sync.enqueue(ops(c), op)).toString()) }
         changed()
         kick(c, wait)
@@ -281,6 +286,8 @@ object LinkSync {
             // Only the ops the Mac got: ones queued while the request was out stay unsent.
             if (sent.isNotEmpty()) synchronized(files) { write(c, "ops.json", JSONArray(Sync.sent(ops(c), sent, at)).toString()) }
         }
+        // A held op (see `queue`) goes out when its time comes, even if another send cancelled the timer meanwhile.
+        ops(c).filter { !it.has("sent") && it.optLong("after") > at }.minOfOrNull { it.getLong("after") }?.let { kick(c, it - at) }
         record(c, link, problem ?: stuck)
         problem ?: stuck
     }
@@ -319,21 +326,22 @@ object LinkSync {
             val now = System.currentTimeMillis()
             if (messages.isNotEmpty()) prefs(c).edit().putLong("linkHeard", now).apply()
             // Oldest first, so the last snapshot is the newest.
-            val text = messages.lastOrNull { it.optString("type") == "snapshot" }?.put("got", now)?.toString()
+            val text = messages.lastOrNull { it.optString("type") == "snapshot" }?.put("gotE", SystemClock.elapsedRealtime())?.toString()
             val snap = text?.let { runCatching { Snapshot.parse(it) }.getOrNull() }
             if (snap != null) {
                 write(c, "snapshot.json", text)
-                write(c, "ops.json", JSONArray(Sync.shown(ops(c), snap.at)).toString())
+                write(c, "ops.json", JSONArray(Sync.acked(ops(c), snap.applied)).toString())
             }
             messages.lastOrNull { it.optString("type") == "notes" }?.takeIf { runCatching { Notes.parse(it.toString()) }.isSuccess }?.let {
                 write(c, "notes.json", it.toString())
-                write(c, "ops.json", JSONArray(Sync.shown(ops(c), it.optLong("at"), notes = true)).toString())
+                write(c, "ops.json", JSONArray(Sync.acked(ops(c), Sync.ids(it), notes = true)).toString())
             }
             write(c, "seen.json", JSONArray(Mailbox.remember(seen, messages)).toString())
             Triple(last, snap, messages)
         }
         for (m in messages) if (m.optString("type") !in setOf("snapshot", "notes")) runCatching { Phone.handle(c, m) }
         if (snap != null) {
+            main.post { arrivals++ }
             runCatching { Alarms.plan(c, snap.with(ops(c)).tasks) }
             DeckWidget.update(c)
         }

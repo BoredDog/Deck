@@ -1,9 +1,6 @@
 package com.nav.deck.tuner
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
+import com.nav.deck.Status
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -15,7 +12,6 @@ import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.IBinder
 import com.nav.deck.MainActivity
-import com.nav.deck.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,7 +65,7 @@ class TunerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createChannel()
+        Status.channel(this)
         if (!enterForeground()) return
 
         TunerState.serviceRunning.value = true
@@ -151,16 +147,20 @@ class TunerService : Service() {
         if (::sessions.isInitialized) sessions.releaseAll()
         TunerState.serviceRunning.value = false
         TunerState.unprocessedSince.value = null
+        Status.eq = null
+        Status.refresh(this)
         DebugLog.i(TAG, "Service stopped")
         super.onDestroy()
     }
 
     private fun enterForeground(): Boolean = try {
-        startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        Status.eq = lastParams?.enabled ?: true
+        startForeground(Status.ID, Status.build(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         true
     } catch (t: Throwable) {
         // e.g. ForegroundServiceStartNotAllowedException when started from the background.
         DebugLog.e(TAG, "Could not enter foreground; open Deck to start the equalizer", t)
+        Status.eq = null
         stopSelf()
         false
     }
@@ -239,58 +239,14 @@ class TunerService : Service() {
         }
     }
 
-    private fun createChannel() {
-        val nm = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(CHANNEL_ID, "Equalizer", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Shows that Deck's equalizer is running, with Pause and Quit"
-            setShowBadge(false)
-        }
-        nm.createNotificationChannel(channel)
-    }
-
     private fun updateNotification() {
         if (!TunerState.serviceRunning.value) return
-        runCatching {
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
-        }
+        Status.eq = lastParams?.enabled ?: true
+        Status.refresh(this)
     }
-
-    private fun buildNotification(): Notification {
-        val params = lastParams
-        val enabled = params?.enabled ?: true
-        val sessionCount = TunerState.sessions.value.count { it.attached }
-        val device = TunerState.outputDevice.value.name
-        val title = if (enabled) "Deck EQ is on" else "Deck EQ is paused"
-        val boost = params?.boostDb?.takeIf { it > 0f }?.let { " · Boost +%.1f dB".format(it) }.orEmpty()
-        val text = "$device · $sessionCount app${if (sessionCount == 1) "" else "s"}$boost"
-
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_eq)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setContentIntent(open)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setCategory(Notification.CATEGORY_SERVICE)
-            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(Notification.Action.Builder(null, if (enabled) "Pause" else "Resume", servicePendingIntent(ACTION_TOGGLE, 1)).build())
-            .addAction(Notification.Action.Builder(null, "Quit", servicePendingIntent(ACTION_STOP, 2)).build())
-            .build()
-    }
-
-    private fun servicePendingIntent(action: String, requestCode: Int) = PendingIntent.getService(
-        this, requestCode, Intent(this, TunerService::class.java).setAction(action),
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
 
     companion object {
         private const val TAG = "Service"
-        private const val CHANNEL_ID = "eq_status"
-        private const val NOTIFICATION_ID = 7
         private const val APPLY_THROTTLE_MS = 40L
         private const val SELF_TEST_WAIT_MS = 1500L
 

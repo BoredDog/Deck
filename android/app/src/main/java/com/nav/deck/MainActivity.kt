@@ -21,6 +21,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Column
@@ -164,20 +166,28 @@ private fun App(resumes: Int, jump: Jump) {
     val push: (String) -> Unit = { stack = if (stack.isEmpty()) it else "$stack\n$it" }
     val back: () -> Unit = { stack = stack.substringBeforeLast("\n", "") }
     val go: (Int, String) -> Unit = { t, s -> tab = t; stack = s }
-    val page = stack.substringAfterLast("\n").ifEmpty { null }
+    val pager = rememberPagerState(tab) { tabs.size }
+    // The bar drives the pager, and a swipe drives the bar.
+    LaunchedEffect(tab) { if (pager.currentPage != tab) pager.animateScrollToPage(tab) }
+    LaunchedEffect(pager.settledPage) { if (pager.settledPage != tab) { tab = pager.settledPage; stack = "" } }
     val saved = rememberSaveableStateHolder()
     val density = LocalDensity.current
     var bar by remember { mutableStateOf(0.dp) }
 
     CompositionLocalProvider(LocalGo provides go, LocalBarHeight provides bar) {
         Box(Modifier.fillMaxSize().background(C.bg).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-            saved.SaveableStateProvider("$tab/$stack") {
-                when (tab) {
-                    TODAY -> TodayTab(resumes, page, push, back, focusAdd)
-                    REMINDERS -> RemindersTab(resumes, page, push, back)
-                    NOTES -> NotesTab(resumes, page, push, back)
-                    SCAN -> ScanTab(resumes, page, push, back)
-                    else -> MoreTab(resumes, page, push, back)
+            // Off while a screen is pushed: a swipe there means back.
+            HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = stack.isEmpty(), key = { it }) { i ->
+                val open = if (i == tab) stack else ""
+                val page = open.substringAfterLast("\n").ifEmpty { null }
+                saved.SaveableStateProvider("$i/$open") {
+                    when (i) {
+                        TODAY -> TodayTab(resumes, page, push, back, focusAdd)
+                        REMINDERS -> RemindersTab(resumes, page, push, back)
+                        NOTES -> NotesTab(resumes, page, push, back)
+                        SCAN -> ScanTab(resumes, page, push, back)
+                        else -> MoreTab(resumes, page, push, back)
+                    }
                 }
             }
             Column(Modifier.align(Alignment.BottomCenter)) {
@@ -210,7 +220,6 @@ private fun TodayTab(resumes: Int, page: String?, push: (String) -> Unit, back: 
     val deadlines = snap?.deadlines.orEmpty()
     when {
         page == "moodle" -> return MoodlePage(resumes, back)
-        page == "polish" -> return SmartPolishPage(back)
         page == "search" -> return SearchPage(back)
         page == "newDeadline" -> return NewDeadlinePage(back)
         page == "done" -> return DoneDeadlinesPage(deadlines, push, back)
@@ -238,7 +247,7 @@ private fun TodayTab(resumes: Int, page: String?, push: (String) -> Unit, back: 
                     ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)))
                 }
             }
-        } else QuickAdd(store, resumes, linked, focusAdd, push) { changes++ }
+        } else QuickAdd(store, resumes, linked, focusAdd) { changes++ }
         Schedule(store.takeIf { allowed }, snap?.events.orEmpty(), resumes + changes)
         // While linked, the Mac fetches Moodle, so the phone's own connect is hidden.
         if (linked) DeadlinesSection(deadlines, push) else if (allowed) MoodleSection(store, resumes, push)
@@ -246,11 +255,11 @@ private fun TodayTab(resumes: Int, page: String?, push: (String) -> Unit, back: 
 }
 
 @Composable
-private fun QuickAdd(store: CalendarStore, resumes: Int, linked: Boolean, focusAdd: Int, push: (String) -> Unit, added: () -> Unit) {
+private fun QuickAdd(store: CalendarStore, resumes: Int, linked: Boolean, focusAdd: Int, added: () -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("deck", 0) }
     var cals by remember { mutableStateOf(emptyList<Cal>()) }
-    var saved by remember { mutableStateOf(prefs.getLong("calendar", -1)) }
+    val saved = prefs.getLong("calendar", -1)
     var text by remember { mutableStateOf("") }
     var done by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -301,7 +310,7 @@ private fun QuickAdd(store: CalendarStore, resumes: Int, linked: Boolean, focusA
     // Say where it went: an event next week isn't in Today's list, and that shouldn't look like a failure.
     Section("Quick add", problem ?: if (done) "Added · $addedTo" else hint, when { problem != null -> C.warn; done -> C.tint; else -> C.text2 }) {
         FieldRow(
-            text, { text = it; problem = null }, "Lunch with Sam Friday 1pm", onDone = ::add,
+            text, { text = it; problem = null }, "Add something…", onDone = ::add,
             action = if (done) "Added" else "Add",
             actionColor = when { done -> C.tint; reminder || (parsed?.start != null && cal != null) -> C.tint; else -> null },
             focus = focus,
@@ -312,13 +321,6 @@ private fun QuickAdd(store: CalendarStore, resumes: Int, linked: Boolean, focusA
             listOfNotNull(shownTitle, if (reminder) reminderLine(parsed) else preview(parsed, cal?.label)).joinToString(" · "),
             titleStyle = F.sub.num, titleColor = if (parsed.start == null && !reminder) C.warn else C.text2,
         )
-        if (!reminder && (cals.size > 1 || (cal == null && cals.isNotEmpty()))) {
-            MenuRow("Calendar", cal?.label ?: "Choose", cals, { it.label }, cal, dot = { c -> c.color?.let { Color(it) } }) {
-                saved = it.id
-                prefs.edit().putLong("calendar", it.id).apply()
-            }
-        }
-        ChevronRow("Smart polish", when { polishOn -> "On"; SmartPolish.isOn(ctx) -> "Not set up"; else -> "Off" }) { push("polish") }
     }
 }
 

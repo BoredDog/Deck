@@ -108,48 +108,72 @@ enum class Seen { NONE, CUT_OFF, MOVING, STEADY }
 
 /**
  * Smooths the corners across frames and decides when the page is steady enough to capture by itself.
- * A score of at least DocDetector.MIN_SCORE shows the outline; 0.1 under it hides it again.
+ * Steady = no corner moved more than `stillFrac` of the frame diagonal for `stillMs`. Up to `dropFrames` frames
+ * without the page change nothing; after `lostMs` without it the page is gone. A corner within `edgeFrac` of the frame's
+ * edge means cut off (the model's own visibility outputs aren't trusted for that).
  */
 class CornerTracker(
-    private val show: Float = DocDetector.MIN_SCORE, private val hide: Float = DocDetector.MIN_SCORE - 0.1f, private val alpha: Float = 0.5f,
-    private val lostMs: Long = 300, private val stillMs: Long = 600, private val stillFrac: Float = 0.01f,
+    private val show: Float = DocDetector.MIN_SCORE, private val hide: Float = DocDetector.MIN_SCORE - 0.1f, private val alpha: Float = 0.35f,
+    private val snapFrac: Float = 0.04f, private val stillFrac: Float = 0.015f, private val stillMs: Long = 500, private val lostMs: Long = 500,
+    private val dropFrames: Int = 2, private val rearmFrac: Float = 0.15f, private val edgeFrac: Float = 0.02f,
 ) {
     var quad: Quad? = null
         private set
     var state = Seen.NONE
         private set
-    /** False after a capture until the page has left view, so one page isn't captured twice. */
+    /** 0–1: how far through the steady wait the page is, for the shutter's ring. */
+    var progress = 0f
+        private set
+    /** True until a capture; then again once the page has moved well away or left view, so one page isn't captured twice. */
     var armed = true
         private set
     private var last = 0L
+    private var misses = 0
     private var missSince = -1L
     private var anchor: Quad? = null
     private var steadySince = 0L
+    private var taken: Quad? = null
+
+    private fun far(a: Quad, b: Quad) = (0..3).maxOf { hypot(a[it * 2] - b[it * 2], a[it * 2 + 1] - b[it * 2 + 1]) }
 
     fun update(d: Detection?, w: Int, h: Int, now: Long): Seen {
         if (d == null || d.score < (if (quad != null) hide else show) || !DocGeom.valid(d.quad, w, h)) {
             if (missSince < 0) missSince = now
-            // A frame or two without the page keeps the outline; longer means it's gone.
-            if (now - missSince >= lostMs) { quad = null; anchor = null; state = Seen.NONE; armed = true }
+            if (++misses <= dropFrames) return state
+            // Past the allowed gap the wait starts over, but the outline stays until it has been gone for lostMs.
+            anchor = null; progress = 0f
+            if (now - missSince >= lostMs) { quad = null; state = Seen.NONE; armed = true; taken = null }
+            else if (state != Seen.NONE) state = Seen.MOVING
             return state
         }
-        missSince = -1
+        misses = 0; missSince = -1
+        val diag = hypot(w.toFloat(), h.toFloat())
         val prev = quad
-        val q = if (prev == null || now - last > lostMs) d.quad.copyOf().also { quad = it; anchor = it.copyOf(); steadySince = now }
-        else prev.also { val m = DocGeom.match(it, d.quad); for (i in 0..7) it[i] += alpha * (m[i] - it[i]) }
+        val q: Quad
+        if (prev == null || now - last > lostMs) { q = d.quad.copyOf(); quad = q; anchor = null }
+        else {
+            q = prev
+            val m = DocGeom.match(prev, d.quad)
+            // A big jump is a new position, not noise: follow it at once.
+            val k = if (far(prev, m) > snapFrac * diag) 1f else alpha
+            for (i in 0..7) q[i] += k * (m[i] - q[i])
+        }
         last = now
-        val a = anchor!!
-        val limit = stillFrac * hypot(w.toFloat(), h.toFloat())
-        if ((0..3).any { hypot(q[it * 2] - a[it * 2], q[it * 2 + 1] - a[it * 2 + 1]) > limit }) { anchor = q.copyOf(); steadySince = now }
+        taken?.let { if (far(q, it) > rearmFrac * diag) { armed = true; taken = null } }
+        val a = anchor
+        if (a == null || far(q, a) > stillFrac * diag) { anchor = q.copyOf(); steadySince = now }
+        val cut = (0..3).any { q[it * 2] < edgeFrac * w || q[it * 2] > (1 - edgeFrac) * w || q[it * 2 + 1] < edgeFrac * h || q[it * 2 + 1] > (1 - edgeFrac) * h }
+        val held = now - steadySince
+        progress = if (cut) 0f else (held.toFloat() / stillMs).coerceIn(0f, 1f)
         state = when {
-            d.vis.any { it < 0.5f } -> Seen.CUT_OFF
-            now - steadySince >= stillMs -> Seen.STEADY
+            cut -> Seen.CUT_OFF
+            held >= stillMs -> Seen.STEADY
             else -> Seen.MOVING
         }
         return state
     }
 
-    fun captured() { armed = false }
+    fun captured() { armed = false; taken = quad?.copyOf() }
 }
 
 /** "Document" and "B&W": divide out a heavily blurred copy of the page (shadows, uneven light), then levels. No Android here. */
@@ -259,9 +283,8 @@ class DocDetector private constructor(private val interp: InterpreterApi, val gp
     companion object {
         /** The model file. A new model is a drop-in replacement as long as its input and output match docs/docscan.md. */
         const val MODEL = "doc_corners.tflite"
-        // Lower than the doc's 0.5: model v1 finds only 73% of real pages at 0.5, and smoothing plus the steadiness rule
-        // stop the flicker instead. Revisit with each new model.
-        const val MIN_SCORE = 0.3f
+        // The v2 model's recommended confidence threshold; smoothing and the steadiness rule stop the flicker.
+        const val MIN_SCORE = 0.4f
 
         /** Blocking: call off the main thread. Throws when Play services' LiteRT isn't ready yet. */
         fun open(c: Context): DocDetector {

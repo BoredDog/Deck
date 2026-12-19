@@ -1,14 +1,9 @@
 package com.nav.deck
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.IBinder
@@ -48,18 +43,13 @@ class LinkService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Into the foreground first, even when about to stop: Android requires it after startForegroundService.
         try {
-            getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "Mac connection", NotificationManager.IMPORTANCE_MIN).apply {
-                    description = "Keeps Deck connected to your Mac"
-                    setShowBadge(false)
-                    setSound(null, null)
-                    enableVibration(false)
-                },
-            )
-            startForeground(ID, notification(true), ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+            Status.channel(this)
+            Status.link = true
+            startForeground(Status.ID, Status.build(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
         } catch (e: Exception) {
             // ForegroundServiceStartNotAllowedException, e.g. when Android restarts it in the background. Deck syncs when opened instead.
             Log.w(TAG, "Couldn't stay connected", e)
+            Status.link = null
             stopSelf()
             return START_NOT_STICKY
         }
@@ -95,25 +85,15 @@ class LinkService : Service() {
     private fun show(ok: Boolean) {
         if (connected == ok) return
         connected = ok
-        runCatching { getSystemService(NotificationManager::class.java).notify(ID, notification(ok)) }
+        Status.link = ok
+        Status.refresh(this)
     }
-
-    private fun notification(ok: Boolean): Notification = Notification.Builder(this, CHANNEL)
-        .setSmallIcon(R.drawable.ic_tab_mac)
-        .setContentTitle(if (ok) "Connected to your Mac" else "Reconnecting…")
-        .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).setAction(MainActivity.SHOW_MAC),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-        .setOngoing(true)
-        .setOnlyAlertOnce(true)
-        .setCategory(Notification.CATEGORY_SERVICE)
-        // Android lets only an app in front read the clipboard, so this opens an invisible screen that does.
-        .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_tab_mac), "Send clipboard",
-            PendingIntent.getActivity(this, 1, Intent(this, ClipActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build())
-        .build()
 
     override fun onDestroy() {
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback) }
         Phone.unwatchTexts(this)
+        Status.link = null
+        Status.refresh(this)
         scope.cancel()
         LinkSync.interrupt()
         super.onDestroy()
@@ -121,8 +101,6 @@ class LinkService : Service() {
 
     companion object {
         private const val TAG = "LinkService"
-        const val CHANNEL = "link"
-        private const val ID = 8
 
         /** Only from the foreground (an open activity): Android refuses a start from the background, and then Deck syncs when opened. */
         fun start(c: Context) {

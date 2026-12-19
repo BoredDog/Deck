@@ -5,16 +5,19 @@ import Combine
 /// What the live pill shows at rest. Only one at a time, picked by `pick`.
 enum IslandActivity: Equatable {
     case focus(left: String, progress: Double, rest: Bool, paused: Bool)
-    case music(title: String, artist: String)
+    case live(IslandLive)
+    case music(title: String, artist: String, playing: Bool = true)
     case download(name: String, progress: Double)
     case meeting(PlanEvent, minutes: Int)   // minutes until it starts; 0 once it has
     case idle
 
-    /// Focus session → music playing → a download running → a meeting within 10 minutes → idle.
-    static func pick(focus: (left: String, progress: Double, rest: Bool, paused: Bool)?, music: (title: String?, artist: String?),
+    /// Focus session → a phone live activity → music (playing or just paused) → a download running → a meeting within 10 minutes → idle.
+    static func pick(focus: (left: String, progress: Double, rest: Bool, paused: Bool)?, live: IslandLive? = nil,
+                     music: (title: String?, artist: String?), musicPlaying: Bool = true,
                      downloads: [DownloadItem], next: PlanEvent?, now: Date) -> IslandActivity {
         if let f = focus { return .focus(left: f.left, progress: f.progress, rest: f.rest, paused: f.paused) }
-        if let t = music.title { return .music(title: t, artist: music.artist ?? "") }
+        if let live { return .live(live) }
+        if let t = music.title { return .music(title: t, artist: music.artist ?? "", playing: musicPlaying) }
         if let d = downloads.first(where: { $0.status == "active" }) { return .download(name: d.name, progress: d.progress) }
         if let e = next, let m = meetingMinutes(e, now: now) { return .meeting(e, minutes: m) }
         return .idle
@@ -26,6 +29,15 @@ enum IslandActivity: Equatable {
         guard s <= 600, s > -300, e.end > now else { return nil }
         return max(0, Int((s / 60).rounded(.up)))
     }
+}
+
+/// An ongoing phone notification (a food order, a ride, a timer) mirrored from the phone's `live.update`.
+struct IslandLive: Equatable {
+    var key: String
+    var app: String
+    var title: String
+    var text = ""
+    var progress: Double?   // 0...1 when the app shows a progress bar
 }
 
 /// A short-lived message that pops the pill open for a few seconds.
@@ -60,13 +72,15 @@ struct IslandAlert: Identifiable, Equatable {
 
 /// One alert on screen at a time; the rest wait their turn.
 struct AlertQueue {
-    static let seconds: TimeInterval = 3, maxWaiting = 5
+    static let maxWaiting = 5
+    /// 2 s for a short line, up to 4 s for a long one.
+    static func seconds(_ a: IslandAlert) -> TimeInterval { 2 + min(2, Double(a.body.count) / 40) }
     private(set) var current: IslandAlert?
     private(set) var waiting: [IslandAlert] = []
     private(set) var until: Date?
 
     mutating func push(_ a: IslandAlert, now: Date) {
-        guard current != nil else { (current, until) = (a, now + Self.seconds); return }
+        guard current != nil else { (current, until) = (a, now + Self.seconds(a)); return }
         waiting.append(a)
         if waiting.count > Self.maxWaiting { waiting.removeFirst() }   // a burst keeps the newest
     }
@@ -75,7 +89,7 @@ struct AlertQueue {
     mutating func advance(now: Date, force: Bool = false) {
         guard current != nil, force || now >= until ?? now else { return }
         current = waiting.isEmpty ? nil : waiting.removeFirst()
-        until = current == nil ? nil : now + Self.seconds
+        until = current.map { now + Self.seconds($0) }
     }
 }
 
@@ -90,13 +104,21 @@ enum IslandGeometry {
         return CGRect(x: (screen.midX - size.width / 2).rounded(), y: top - size.height, width: size.width, height: size.height)
     }
 
-    /// Collapsed pills stay ≤ 200 pt so long app menus keep their room.
-    static func size(activity: IslandActivity, alert: IslandAlert?, expanded: Bool) -> CGSize {
+    static let dotGap: CGFloat = 12, edge: CGFloat = 10
+
+    /// Collapsed pills stay ≤ 200 pt so long app menus keep their room. An alert sits in the bar as
+    /// "name • message" (`inline` = the width of the wider side) or, with no room in the bar, hangs below it.
+    static func size(activity: IslandActivity, alert: IslandAlert?, expanded: Bool, inline: CGFloat? = nil) -> CGSize {
         if expanded {
-            if case .music = activity, alert == nil { return CGSize(width: 360, height: 168) }
-            return CGSize(width: 380, height: alert?.kind == .text ? 160 : 132)
+            if let alert { return CGSize(width: 380, height: alert.kind == .text ? 150 : 84) }
+            if case .music = activity { return CGSize(width: 360, height: 168) }
+            if case .live = activity { return CGSize(width: 360, height: 96) }
+            return CGSize(width: 380, height: 132)
         }
-        if alert != nil { return CGSize(width: 340, height: 44) }
+        if alert != nil {
+            guard let inline else { return CGSize(width: 340, height: 44) }
+            return CGSize(width: 2 * (inline + dotGap + edge), height: pill)
+        }
         switch activity {
         case .idle: return CGSize(width: 28, height: pill)
         case .focus: return CGSize(width: 110, height: pill)
@@ -117,6 +139,13 @@ enum IslandGeometry {
     @Published private(set) var expanded = false
     /// False while hidden: the view then draws nothing, so its animations stop too.
     @Published private(set) var shown = false
+    /// Width of each side of an in-bar alert ("name • message"); nil = no room in the bar, so it hangs below.
+    @Published private(set) var inline: CGFloat?
+    @Published private(set) var inlineSides: (left: CGFloat, right: CGFloat) = (0, 0)
+
+    private var lives: [IslandLive] = []   // newest last
+    private var pausedAt: Date?
+    private var pausedTask: Task<Void, Never>?
 
     private var queue = AlertQueue()
     private var panel: IslandPanel?
@@ -164,7 +193,8 @@ enum IslandGeometry {
         subs = []
         for o in observers { NotificationCenter.default.removeObserver(o); NSWorkspace.shared.notificationCenter.removeObserver(o) }
         observers = []
-        [alertTask, hoverTask].forEach { $0?.cancel() }
+        [alertTask, hoverTask, pausedTask].forEach { $0?.cancel() }
+        lives = []
         panel?.orderOut(nil)
         panel = nil
         (queue, alert, expanded, shown, activity) = (AlertQueue(), nil, false, false, .idle)
@@ -172,13 +202,33 @@ enum IslandGeometry {
 
     private func update() {
         let f = FocusTimer.shared, m = NowPlaying.shared
+        // Paused music keeps its pill (with a play button) for 10 minutes, then the pill goes back to the dot.
+        if m.isPlaying || m.title == nil { pausedAt = nil; pausedTask?.cancel() } else if pausedAt == nil {
+            pausedAt = .now
+            pausedTask = Task { try? await Task.sleep(for: .seconds(601)); if !Task.isCancelled { update() } }
+        }
+        let keepPaused = pausedAt.map { Date.now.timeIntervalSince($0) < 600 } ?? false
         let a = IslandActivity.pick(focus: f.running ? (f.remainingText, f.progress, f.phase == .rest, f.paused) : nil,
-                                    music: (m.isPlaying ? m.title : nil, m.artist), downloads: Downloads.shared.items,
+                                    live: lives.last, music: (m.isPlaying || keepPaused ? m.title : nil, m.artist),
+                                    musicPlaying: m.isPlaying, downloads: Downloads.shared.items,
                                     next: Planner.shared.nextEvent, now: .now)
         // An open card stays put when its activity ends (e.g. pausing the music from it) until the pointer leaves.
         guard a != activity, !(expanded && a == .idle) else { return }
         activity = a
         layout()
+    }
+
+    // MARK: live activities (from the phone)
+
+    func live(_ l: IslandLive) {
+        lives.removeAll { $0.key == l.key }
+        lives.append(l)
+        if panel != nil { update() }
+    }
+
+    func endLive(key: String) {
+        lives.removeAll { $0.key == key }
+        if panel != nil { update() }
     }
 
     // MARK: alerts
@@ -197,7 +247,7 @@ enum IslandGeometry {
     }
 
     private func showQueue() {
-        if alert != queue.current { alert = queue.current; layout() }
+        if alert != queue.current { alert = queue.current; measureInline(); layout() }
         alertTask?.cancel()
         guard let until = queue.until else { return }
         alertTask = Task {
@@ -210,13 +260,23 @@ enum IslandGeometry {
 
     // MARK: hover, click, reply
 
+    /// Opens only after the pointer rests on the pill for a moment; closes only once it is well clear of the card,
+    /// so passing over the menu bar or brushing the card's edge doesn't make it jump.
     func hover(_ inside: Bool) {
         hoverTask?.cancel()
         if !inside, panel?.allowKey == true { return }   // typing a reply: stay open until it's sent or Escape
         hoverTask = Task {
-            try? await Task.sleep(for: .milliseconds(inside ? 150 : 300))
-            guard !Task.isCancelled else { return }
-            inside ? expand() : collapse()
+            try? await Task.sleep(for: .milliseconds(inside ? 350 : 400))
+            guard !Task.isCancelled, let p = panel else { return }
+            if inside {
+                if p.frame.contains(NSEvent.mouseLocation) { expand() }
+                return
+            }
+            while p.frame.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation) {
+                try? await Task.sleep(for: .milliseconds(150))
+                if Task.isCancelled { return }
+            }
+            collapse()
         }
     }
 
@@ -253,16 +313,60 @@ enum IslandGeometry {
         let show = !(fullScreen && !d.bool(forKey: Self.fullScreenKey)) && !(activity == .idle && alert == nil && !expanded && hideIdle)
         if shown != show { shown = show }
         guard show else { p.orderOut(nil); return }
-        let target = IslandGeometry.frame(IslandGeometry.size(activity: activity, alert: alert, expanded: expanded),
+        let target = IslandGeometry.frame(IslandGeometry.size(activity: activity, alert: alert, expanded: expanded, inline: inline),
                                            screen: screen.frame, visible: screen.visibleFrame)
         // The window itself grows and shrinks (top edge and centre fixed) and the pill fills it: one smooth motion,
         // nothing to clip or re-centre. Appearing starts from the small pill.
         if !p.isVisible { p.setFrame(target, display: false); p.orderFrontRegardless(); return }
+        let growing = target.width * target.height > p.frame.width * p.frame.height
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.34
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)   // quick start, soft settle
+            ctx.duration = growing ? 0.42 : 0.3
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)   // gentle start, long soft settle
             p.animator().setFrame(target, display: true)
         }
+    }
+
+    /// Fits "name • message" into the free menu bar space around the centre: between the frontmost app's menus
+    /// (known only with Accessibility access; otherwise about 38% of the screen is assumed) and the leftmost status icon.
+    private func measureInline() {
+        guard let a = alert, let screen = NSScreen.screens.first else { inline = nil; return }
+        let mid = screen.frame.midX
+        var left = screen.frame.minX + screen.frame.width * 0.38, right = screen.frame.maxX
+        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, AXIsProcessTrusted(),
+           let end = Self.menusEnd(pid: pid) { left = end }
+        let mine = panel?.windowNumber ?? -1
+        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
+            for w in list where w[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.statusWindow))
+                && w[kCGWindowNumber as String] as? Int != mine {
+                guard let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b),
+                      r.minY < 2, r.minX > mid, r.width < 400 else { continue }
+                right = min(right, r.minX)
+            }
+        }
+        let side = min(mid - left, right - mid) - 8 - IslandGeometry.dotGap - IslandGeometry.edge
+        let font = NSFont(name: "Inter", size: 11) ?? .systemFont(ofSize: 11)
+        func width(_ t: String, _ f: NSFont) -> CGFloat { ceil((t as NSString).size(withAttributes: [.font: f]).width) }
+        let name = width(a.title, NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask))
+        let message = a.body.isEmpty ? 0 : width(a.body, font)
+        guard side >= 60 else { inline = nil; return }
+        inlineSides = (min(name, side), min(message, side))
+        inline = max(inlineSides.left, inlineSides.right)
+    }
+
+    /// Right edge of the app's last menu title, from Accessibility.
+    private static func menusEnd(pid: pid_t) -> CGFloat? {
+        var bar: CFTypeRef?, kids: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXMenuBarAttribute as CFString, &bar) == .success,
+              let bar, AXUIElementCopyAttributeValue(bar as! AXUIElement, kAXChildrenAttribute as CFString, &kids) == .success,
+              let items = kids as? [AXUIElement] else { return nil }
+        return items.compactMap { item -> CGFloat? in
+            var pos: CFTypeRef?, size: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(item, kAXPositionAttribute as CFString, &pos) == .success,
+                  AXUIElementCopyAttributeValue(item, kAXSizeAttribute as CFString, &size) == .success else { return nil }
+            var p = CGPoint.zero, s = CGSize.zero
+            AXValueGetValue(pos as! AXValue, .cgPoint, &p); AXValueGetValue(size as! AXValue, .cgSize, &s)
+            return p.x + s.width
+        }.max()
     }
 
     /// Full screen = the frontmost app has a normal window as big as the screen. Checked only when the space or app changes.

@@ -1,6 +1,10 @@
 package com.nav.deck
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -12,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -24,6 +29,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
@@ -65,10 +71,9 @@ fun RemindersTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -
     val link = remember(version) { LinkSync.link(ctx) }
     if (link == null) return NotLinked("Reminders", "Your Mac's reminders, here: tick them off, add new ones, and get an alert on this phone when one with a time is due.")
     val snap = remember(version) { LinkSync.view(ctx) }
-    val heard = remember(version) { LinkSync.heard(ctx) }
-    var refreshing by remember { mutableStateOf(false) }
-    LaunchedEffect(heard) { refreshing = false }
-    LaunchedEffect(refreshing) { if (refreshing) { delay(8000); refreshing = false } }
+    val scope = rememberCoroutineScope()
+    // Rows you just ticked stay for the fade-out, though the snapshot (with your op on top) already lacks them.
+    var leaving by remember { mutableStateOf(mapOf<String, Task>()) }
     var text by rememberSaveable { mutableStateOf("") }
     val parsed = text.takeIf { it.isNotBlank() }?.let { QuickParse.parse(it, LocalDateTime.now()) }
     val zone = ZoneId.systemDefault()
@@ -82,17 +87,16 @@ fun RemindersTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -
     fun done(t: Task) {
         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         val op = Sync.taskDone(t.id)
-        // A few seconds before it goes, so Undo can take it back.
-        LinkSync.queue(ctx, op, 4000)
-        Undo.show("Done: ${t.title}") { LinkSync.unqueue(ctx, op.getString("id")) }
+        // Held back past the 5 s Undo bar, so Undo always finds it unsent.
+        LinkSync.queue(ctx, op, 6000)
+        leaving = leaving + (t.id to t)
+        scope.launch { delay(300); leaving = leaving - t.id }
+        Undo.show("Done: ${t.title}") { LinkSync.unqueue(ctx, op.getString("id")); leaving = leaving - t.id }
     }
 
     val tasks = snap?.tasks.orEmpty()
-    val groups = ReminderList.group(tasks, Instant.now())
-    TabScreen(
-        "Reminders", if (snap == null) "Waiting for your Mac" else if (tasks.isEmpty()) "All done" else "${tasks.size} to do",
-        onRefresh = { refreshing = true; LinkSync.kick(ctx) }, refreshing = refreshing,
-    ) {
+    val groups = ReminderList.group(tasks + leaving.values.filter { l -> tasks.none { it.id == l.id } }, Instant.now())
+    TabScreen("Reminders", if (snap == null) "Waiting for your Mac" else if (tasks.isEmpty()) "All done" else "${tasks.size} to do") {
         Section(footer = parsed?.let { p -> p.start?.let { "${p.title} · ${dueText(it.atZone(zone).toInstant().toEpochMilli(), p.hasTime)}" } ?: p.title }
             ?: "Type it like you'd say it: “call mum tomorrow 5pm”.") {
             FieldRow(text, { text = it }, "New reminder", onDone = ::add, action = "Add", actionColor = if (parsed != null) C.tint else null)
@@ -101,7 +105,7 @@ fun RemindersTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -
             snap == null -> Section { GreyRow("Your reminders arrive from your Mac in a moment.") }
             groups.isEmpty() -> Section(footer = "Pull down to check with your Mac.") { EmptyRow("Nothing left to do. Enjoy it.") }
             else -> for ((g, list) in groups) Section(g.title) {
-                for (t in list) Swipe("Done", C.accent, { done(t) }, C.onAccent) {
+                for (t in list) AnimatedVisibility(t.id !in leaving, exit = fadeOut(tween(250)) + shrinkVertically(tween(250))) { Swipe("Done", C.accent, { done(t) }, C.onAccent) {
                     ListRow(
                         t.title, subtitle = t.due?.let { dueText(it, t.hasTime) }, start = 4.dp,
                         subtitleColor = if (g == ReminderList.Group.OVERDUE) C.red else C.text2,
@@ -111,7 +115,7 @@ fun RemindersTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -
                             }
                         },
                     )
-                }
+                } }
             }
         }
     }

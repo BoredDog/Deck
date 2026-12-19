@@ -128,13 +128,38 @@ class LinkTests {
         assertEquals("hi", Sync.note("hi").getString("text"))
     }
 
-    @Test fun sentOpsStayUntilASnapshotShowsThem() {
+    @Test fun opsStayUntilTheMacSaysItAppliedThem() {
         val a = Sync.note("a"); val b = Sync.note("b"); val c = Sync.note("c")
         // a and b went out at 1000; c was queued while the request was in flight.
         val q = Sync.sent(listOf(a, b, c), listOf(a, b), 1000)
         assertEquals(listOf(c), Sync.unsent(q))
-        assertEquals(3, Sync.shown(q, 1000).size) // built as they went out: may not have them yet
-        assertEquals(listOf(c), Sync.shown(q, 1001)) // built after: the Mac has them
+        assertEquals(3, Sync.acked(q, emptySet(), now = 2000).size)
+        assertEquals(listOf(b, c).map { it.getString("id") }, Sync.acked(q, setOf(a.getString("id")), now = 2000).map { it.getString("id") })
+        // Acknowledged even if the reply to the send was lost, so it was never marked sent.
+        assertTrue(Sync.acked(listOf(c), setOf(c.getString("id"))).isEmpty())
+        // A note op is only cleared by the notes message, and a task op only by a snapshot.
+        val n = Sync.noteSave("P.md", null, "", "P", "x", 0)
+        assertEquals(1, Sync.acked(listOf(n), setOf(n.getString("id"))).size)
+        assertTrue(Sync.acked(listOf(n), setOf(n.getString("id")), notes = true).isEmpty())
+        // Never acknowledged for a day: dropped.
+        assertTrue(Sync.acked(Sync.sent(listOf(a), listOf(a), 1000), emptySet(), now = 1000 + 86_400_001).isEmpty())
+        // A music command stuck for over 10 minutes never goes; a note does.
+        val play = Sync.media("toggle").put("at", 0L)
+        assertTrue(Sync.unsent(listOf(play), now = 600_001).isEmpty())
+        assertEquals(1, Sync.unsent(listOf(Sync.note("x").put("at", 0L)), now = 600_001).size)
+        // Held back (Undo window) until its time.
+        val held = Sync.taskDone("t").put("after", 5000L)
+        assertTrue(Sync.unsent(listOf(held), now = 4999).isEmpty())
+        assertEquals(1, Sync.unsent(listOf(held), now = 5000).size)
+        assertEquals(setOf("x"), Sync.ids(org.json.JSONObject("""{"applied":["x"]}""")))
+    }
+
+    @Test fun statusNotificationText() {
+        assertEquals("", Status.text(null, null))
+        assertEquals("Linked", Status.text(true, null))
+        assertEquals("Reconnecting…", Status.text(false, null))
+        assertEquals("Linked · EQ on", Status.text(true, true))
+        assertEquals("EQ paused", Status.text(null, false))
     }
 
     private val sample = """
@@ -143,7 +168,8 @@ class LinkTests {
          "deadlines":[{"key":"1201@moodle","title":"Lab report","course":"M26CS9.429","courseName":"Data Systems","due":1795000000000,"kind":"assignment","progress":"inProgress"},
                       {"key":"Essay|1794000000","title":"Essay","course":"","courseName":null,"due":1794000000000,"kind":"assignment","progress":"done"}],
          "inbox":["- 16 Nov 2026 at 15:20  call mum"],
-         "focus":{"running":false,"paused":false,"phase":"focus","endsAt":null,"remaining":1500,"todayMinutes":50,"streak":4}}
+         "focus":{"running":false,"paused":false,"phase":"focus","endsAt":null,"remaining":1500,"todayMinutes":50,"streak":4},
+         "applied":["op1","op2"]}
     """.trimIndent()
 
     @Test fun parsesSnapshotWithNulls() {
@@ -153,7 +179,7 @@ class LinkTests {
         assertEquals("", s.deadlines[1].courseName)
         assertTrue(s.deadlines[1].done)
         assertFalse(s.deadlines[0].done)
-        assertNull(s.focus.endsAt)
+        assertEquals(setOf("op1", "op2"), s.applied)
         assertEquals(4, s.focus.streak)
         assertEquals(50, s.focus.todayMinutes)
         assertEquals(1, s.inbox.size)
@@ -162,11 +188,13 @@ class LinkTests {
     }
 
     @Test fun countdownRunsFromWhenTheSnapshotArrived() {
-        fun focus(f: String) = Snapshot.parse("""{"at":5000,"got":9000,"mac":"M","tasks":[],"deadlines":[],"inbox":[],"focus":$f}""").focus
-        // The Mac's endsAt (its clock) is ignored.
-        assertEquals(9000L + 1500_000, focus("""{"running":true,"paused":false,"phase":"focus","endsAt":1,"remaining":1500}""").endsAt)
-        assertNull(focus("""{"running":true,"paused":true,"phase":"focus","endsAt":null,"remaining":60}""").endsAt)
-        assertEquals(5000L + 60_000, Snapshot.parse("""{"at":5000,"focus":{"running":true,"remaining":60}}""").focus.endsAt)
+        fun focus(f: String) = Snapshot.parse("""{"at":5000,"gotE":9000,"mac":"M","tasks":[],"deadlines":[],"inbox":[],"focus":$f}""").focus
+        val running = focus("""{"running":true,"paused":false,"phase":"focus","remaining":1500}""")
+        assertEquals(1500L, running.left(9000))
+        assertEquals(1440L, running.left(69_000))
+        assertEquals(0L, running.left(9000 + 2_000_000))
+        assertEquals("paused stays frozen", 60L, focus("""{"running":true,"paused":true,"phase":"focus","remaining":60}""").left(99_000))
+        assertEquals("unknown arrival time", 60L, Snapshot.parse("""{"at":5000,"focus":{"running":true,"remaining":60}}""").focus.left(99_000))
     }
 
     @Test fun deadlineToCalendarItem() {
@@ -182,18 +210,14 @@ class LinkTests {
 
     @Test fun unsentOpsShowStraightAway() {
         val s = Snapshot.parse(sample)
-        val start = Sync.op("focus.start", "minutes" to 25, at = 1794907800000)
         val v = s.with(listOf(
             Sync.taskDone("r1"), Sync.taskAdd("New", null, false), Sync.deadlineProgress("1201@moodle", "done"),
-            start, Sync.op("note", "text" to "hi", at = 1794907800000),
+            Sync.op("note", "text" to "hi", at = 1794907800000),
         ))
         assertEquals(listOf("New", "Read ch. 4"), v.tasks.map { it.title })
         assertTrue(v.deadlines[0].done)
-        assertEquals(1794907800000 + 25 * 60_000, v.focus.endsAt)
-        assertTrue(v.focus.running)
         assertEquals("- 17 Nov 2026 at 09:30  hi", Snapshot.inboxLine("hi", 1794907800000, ZoneOffset.UTC))
         assertEquals(2, v.inbox.size)
-        assertFalse(v.with(listOf(Sync.focusStop())).focus.running)
         val added = Snapshot.EMPTY.with(listOf(Sync.deadlineAdd("Essay", "Physics", 1794907800000)))
         assertEquals("Essay|1794907800", added.deadlines.single().key)
         assertEquals(JSONObject.NULL, Sync.taskAdd("x", null, false).get("due"))

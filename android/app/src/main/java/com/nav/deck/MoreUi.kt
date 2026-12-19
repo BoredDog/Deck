@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -66,6 +67,12 @@ fun MoreTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Uni
     val heard = remember(LinkSync.version, resumes) { LinkSync.heard(ctx) }
     val todo = remember(resumes, LinkSync.version) { setup(ctx).count { it.needed && !it.done } }
     val sound = remember(resumes) { AppGraph.settings(ctx).state.value.enabled }
+    val store = remember { CalendarStore(ctx.contentResolver) }
+    val prefs = remember { ctx.getSharedPreferences("deck", 0) }
+    var saved by remember { mutableStateOf(prefs.getLong("calendar", -1)) }
+    var cals by remember { mutableStateOf(emptyList<Cal>()) }
+    LaunchedEffect(resumes) { cals = withContext(Dispatchers.IO) { runCatching { store.writable() }.getOrDefault(emptyList()) } }
+    val cal = CalendarStore.pick(cals, saved)
     TabScreen("More", null) {
         Section {
             ChevronRow("Your Mac", when {
@@ -77,6 +84,12 @@ fun MoreTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Uni
             ChevronRow("Sound", if (sound) "On" else "Off") { push("sound") }
             ChevronRow("Home server backup", if (Backup.photosOn(ctx)) "On" else "Off") { push("backup") }
             ChevronRow("Smart polish", when { SmartPolish.ready(ctx) -> "On"; SmartPolish.isOn(ctx) -> "Not set up"; else -> "Off" }) { push("polish") }
+            if (cals.size > 1 || (cal == null && cals.isNotEmpty())) {
+                MenuRow("Quick add calendar", cal?.label ?: "Choose", cals, { it.label }, cal, dot = { c -> c.color?.let { androidx.compose.ui.graphics.Color(it) } }) {
+                    saved = it.id
+                    prefs.edit().putLong("calendar", it.id).apply()
+                }
+            }
         }
         Section {
             ChevronRow("Set up Deck", if (todo == 0) "Done" else "$todo to do", if (todo > 0) C.warn else C.text2) { push("setup") }
@@ -117,11 +130,11 @@ private fun YourMacPage(resumes: Int, push: (String) -> Unit, back: () -> Unit) 
         }
         PhoneSection(resumes, push)
         // Android needs a notification to keep the connection open; turning its channel off hides it and the connection stays.
-        Section(footer = "Turn off \"Mac connection\" on the next screen. Deck stays connected; only the notification goes.") {
-            ActionRow("Hide the \"Connected\" notification") {
+        Section(footer = "Turn off \"Deck status\" on the next screen. Deck stays connected and the equalizer keeps running; only the notification goes.") {
+            ActionRow("Hide the status notification") {
                 ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                     .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)
-                    .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, LinkService.CHANNEL))
+                    .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, Status.CHANNEL))
             }
         }
         Section { ActionRow("Unlink this phone", C.red) { LinkSync.unlink(ctx) } }
@@ -194,14 +207,13 @@ private fun AboutPage(back: () -> Unit) {
 @Composable
 private fun FocusSection(f: Focus) {
     val ctx = LocalContext.current
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val ends = f.endsAt
-    if (f.running && !f.paused && ends != null) {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    if (f.running && !f.paused) {
         val owner = LocalLifecycleOwner.current
         // A local tick while the screen is showing; nothing goes over the network.
-        LaunchedEffect(ends) { owner.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { now = System.currentTimeMillis(); delay(1000) } } }
+        LaunchedEffect(f) { owner.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { now = SystemClock.elapsedRealtime(); delay(1000) } } }
     }
-    val left = if (ends != null && !f.paused) maxOf(0, (ends - now) / 1000) else f.remaining.toLong()
+    val left = f.left(now)
     Section("Focus") {
         // A timer that ran out here counts as stopped until the next sync says otherwise.
         if (f.running && left > 0) {

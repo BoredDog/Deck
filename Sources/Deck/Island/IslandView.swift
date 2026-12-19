@@ -6,7 +6,7 @@ struct IslandView: View {
     @ObservedObject var island: Island
 
     var body: some View {
-        let size = IslandGeometry.size(activity: island.activity, alert: island.alert, expanded: island.expanded)
+        let size = IslandGeometry.size(activity: island.activity, alert: island.alert, expanded: island.expanded, inline: island.inline)
         let shape = RoundedRectangle(cornerRadius: min(22, size.height / 2), style: .continuous)
         ZStack {
             if island.shown {
@@ -21,7 +21,7 @@ struct IslandView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.easeOut(duration: 0.2), value: island.expanded)   // only the content cross-fades
+        .animation(.easeInOut(duration: 0.25), value: island.expanded)   // only the content cross-fades
         .onExitCommand { island.collapse() }
         .foregroundStyle(C.text)
         .preferredColorScheme(.dark)
@@ -31,7 +31,11 @@ struct IslandView: View {
         if island.expanded {
             IslandCard(island: island).padding(14).transition(.opacity)
         } else if let a = island.alert {
-            IslandAlertRow(alert: a, lines: 1).padding(.horizontal, 14).transition(.opacity)
+            if island.inline != nil {
+                InlineAlert(alert: a, sides: island.inlineSides).transition(.opacity)
+            } else {
+                IslandAlertRow(alert: a, lines: 1).padding(.horizontal, 14).transition(.opacity)
+            }
         } else {
             IslandPill(activity: island.activity).padding(.horizontal, 8).transition(.opacity)
         }
@@ -51,12 +55,26 @@ private struct IslandPill: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottom) { ProgressLine(value: progress) }
-        case let .music(title, _):
+        case let .music(title, _, playing):
             HStack(spacing: 6) {
                 IslandArt(size: 14)
-                Marquee(text: title)
-                LevelBars()
+                Marquee(text: title).opacity(playing ? 1 : 0.6)
+                if playing { LevelBars() } else {
+                    Button { NowPlaying.shared.playPause() } label: {
+                        Image(systemName: "play.fill").font(.system(size: 9)).foregroundStyle(C.lime)
+                            .frame(width: 18, height: 18).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Play")
+                }
             }
+        case let .live(l):
+            HStack(spacing: 6) {
+                Text(l.app).font(F.ui(11, medium: true)).foregroundStyle(C.lime).lineLimit(1).fixedSize()
+                Text(l.title).font(F.ui(11)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .frame(maxHeight: .infinity)
+            .overlay(alignment: .bottom) { if let p = l.progress { ProgressLine(value: p) } }
         case let .download(name, progress):
             HStack(spacing: 6) {
                 Image(systemName: "arrow.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(C.lime)
@@ -140,6 +158,24 @@ private struct Marquee: View {
     }
 }
 
+/// An alert inside the menu bar: who or which app on the left of the centre dot, the message on its right.
+private struct InlineAlert: View {
+    let alert: IslandAlert
+    let sides: (left: CGFloat, right: CGFloat)
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(alert.title).font(F.ui(11, medium: true)).lineLimit(1).truncationMode(.tail)
+                .frame(width: sides.left, alignment: .trailing).frame(maxWidth: .infinity, alignment: .trailing)
+            Circle().fill(C.lime).frame(width: 5, height: 5).padding(.horizontal, IslandGeometry.dotGap - 2.5)
+            Text(alert.body).font(F.ui(11)).foregroundStyle(C.text2).lineLimit(1).truncationMode(.tail)
+                .frame(width: sides.right, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, IslandGeometry.edge)
+        .frame(maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct IslandAlertRow: View {
     let alert: IslandAlert
     let lines: Int
@@ -152,7 +188,7 @@ private struct IslandAlertRow: View {
             }
             Spacer(minLength: 0)
         }
-        .frame(maxHeight: .infinity)
+        .frame(maxHeight: lines == 1 ? .infinity : nil)
     }
 }
 
@@ -168,6 +204,13 @@ private struct IslandCard: View {
                 switch island.activity {
                 case .focus: IslandFocusCard()
                 case .music: IslandMusicCard()
+                case let .live(l):
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(l.app).font(F.label).foregroundStyle(C.lime)
+                        Text(l.title).font(F.ui(13, medium: true)).lineLimit(1)
+                        if !l.text.isEmpty { Text(l.text).font(F.label).foregroundStyle(C.text2).lineLimit(1) }
+                        if let p = l.progress { Bar4(value: p) }
+                    }
                 case let .download(name, progress):
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Downloading").font(F.label).foregroundStyle(C.text2)

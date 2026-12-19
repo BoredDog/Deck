@@ -45,6 +45,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -211,17 +213,18 @@ fun Modifier.tap(onClick: (() -> Unit)?, role: Role = Role.Button, dim: Boolean 
 // MARK: screens
 
 /**
- * A tab: iOS large title, a grey line under it, then sections. Leaves room for the tab bar. With `onRefresh`, pulling
- * down from the top runs it ("Updating…" shows while `refreshing`).
+ * A tab: iOS large title, a grey line under it, then sections. Leaves room for the tab bar. Pulling down from the top
+ * asks the Mac for a fresh snapshot; "Updating…" shows until it arrives (or 6 s).
  */
 @Composable
-fun TabScreen(
-    title: String, subtitle: String?, subtitleColor: Color = C.text2,
-    onRefresh: (() -> Unit)? = null, refreshing: Boolean = false, content: @Composable ColumnScope.() -> Unit,
-) {
+fun TabScreen(title: String, subtitle: String?, subtitleColor: Color = C.text2, content: @Composable ColumnScope.() -> Unit) {
+    val ctx = LocalContext.current
     var pull by remember { mutableFloatStateOf(0f) }
-    val limit = with(LocalDensity.current) { 64.dp.toPx() }
-    val refresh by rememberUpdatedState(onRefresh)
+    var refreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(LinkSync.arrivals) { refreshing = false }
+    LaunchedEffect(refreshing) { if (refreshing) { kotlinx.coroutines.delay(6000); refreshing = false } }
+    val limit = with(LocalDensity.current) { 48.dp.toPx() }
+    val refresh by rememberUpdatedState({ if (LinkSync.link(ctx) != null) { refreshing = true; LinkSync.kick(ctx) } })
     val pulling = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -231,14 +234,14 @@ fun TabScreen(
                 return Offset(0f, used)
             }
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (refresh == null || available.y <= 0 || source != NestedScrollSource.UserInput) return Offset.Zero
+                if (available.y <= 0 || source != NestedScrollSource.UserInput) return Offset.Zero
                 pull = minOf(pull + available.y / 2, limit * 1.5f)
                 return Offset(0f, available.y)
             }
             override suspend fun onPreFling(available: Velocity): Velocity {
                 val was = pull
                 pull = 0f
-                if (was >= limit) refresh?.invoke()
+                if (was >= limit) refresh()
                 return if (was > 0f) available else Velocity.Zero
             }
         }

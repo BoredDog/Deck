@@ -72,7 +72,7 @@ Note ops (phone → Mac, in `ops`):
 | `note.save` | `noteId` (an `id`, or null for a note made on the phone), `local` (the phone's own id for a new note, else null), `folder`, `title`, `body`, `base` (the note's `modified` when the phone started editing; 0 for a new one) | Writes the body. If the note changed on the Mac since `base` (and not by the phone's own last save), the Mac's version is kept and the phone's is saved as a new note "<title> (from phone)". A new title renames the file (never the Inbox). A `local` id is remembered, so later saves of that note find the file it became. |
 | `note.delete` | `noteId`, `local`, `base` | Moves the note to the Trash. Ignored if it changed on the Mac since `base`, and never for the Inbox. |
 
-The phone draws its unconfirmed saves and deletes on top of the last `notes` message, and drops a sent note op only when a `notes` message newer than its send time arrives (a snapshot doesn't drop it). An unsent save of the same note is replaced by the next one, so typing doesn't queue a version per second. Deleting offers Undo for 5 s: before the op is sent it is simply taken back; after, the phone saves the note again as a new note.
+The phone draws its unconfirmed saves and deletes on top of the last `notes` message, and drops a note op only when a `notes` message lists its id in `applied` (a snapshot doesn't drop it). An unsent save of the same note is replaced by the next one, so typing doesn't queue a version per second. Deleting offers Undo for 5 s: before the op is sent it is simply taken back; after, the phone saves the note again as a new note.
 
 ## Mailbox server API
 
@@ -103,7 +103,7 @@ Running it: one Python file, standard library only, SQLite in `/data`. It runs a
 
 ## Ops (phone → Mac)
 
-Ops are applied in order. The Mac remembers the last 1000 op ids it applied, so it skips an op it has already seen. An op it doesn't understand, or one whose task or deadline is gone, is skipped without error.
+Ops are applied in order. The Mac remembers the last 1000 op ids it applied, so it skips an op it has already seen, and sends the newest 200 back as `applied` (see Snapshot). An op it doesn't understand, or one whose task or deadline is gone, is skipped without error.
 
 | type | fields | Mac does |
 |---|---|---|
@@ -127,6 +127,7 @@ A deadline's `key` is its `sourceUID` when it has one, otherwise `"<title>|<due 
   "deadlines": [ { "key": "…", "title": "…", "course": "M26CS9.429", "courseName": "Data Systems",
                    "due": 1794907800000, "kind": "assignment", "progress": "inProgress" } ],
   "inbox": [ "- 16 Nov 2026 at 15:20  call mum" ],
+  "applied": [ "<op id>", "…" ],
   "focus": { "running": true, "paused": false, "phase": "focus", "endsAt": 1794909300000,
              "remaining": 1500, "todayMinutes": 50, "streak": 4 },
   "events": [ { "title": "Standup", "start": 1794907800000, "end": 1794909600000, "allDay": false,
@@ -136,24 +137,24 @@ A deadline's `key` is its `sourceUID` when it has one, otherwise `"<title>|<due 
 - `tasks`: incomplete reminders, at most 50. Those due by the end of the next 7 days come first, then undated ones.
 - `deadlines`: every deadline not done and due within the next 60 days, plus ones done or due in the last 7 days (so the phone's Done list has them). `courseName` is `CourseNames.name(course)`.
 - `inbox`: the last 5 non-empty lines of the Inbox note.
+- `applied`: the ids of the last 200 ops the Mac applied or skipped (also in every `notes` message). The phone draws an op on top of the snapshot until its id is in here, then drops it. No clocks are compared.
 - `events`: the Mac's calendar events from now to the end of tomorrow (every calendar, cancelled ones left out), at most 40, oldest first: `{"title","start","end" (ms),"allDay","calendar" (its name),"color" ("#RRGGBB" or "")}`. Read live from EventKit for each snapshot; the Mac asks macOS to refetch its calendar accounts every 5 min. The phone merges them into Today with its own calendars, dropping a Mac event when a phone event has the same title (trimmed, any case) and starts within 2 min of it.
-- `focus`: `endsAt` is null when the timer isn't running or is paused. `remaining` is in seconds. The phone ignores `endsAt` (it is on the Mac's clock) and counts `remaining` down from when the snapshot arrived.
+- `focus`: `endsAt` is null when the timer isn't running or is paused. `remaining` is in seconds. The phone ignores `endsAt` (it is on the Mac's clock) and shows `remaining` minus the time since the snapshot arrived (its own monotonic clock), frozen when paused. It has no timer of its own: Start and Stop show after the next snapshot.
 
 ## Mac behaviour
 - While linked and awake, it long-polls its queue: `GET …/mac?after=0&wait=50`, with a 1 s pause after every poll. The first poll, and the first after an error, uses `wait=0`, so the status is right at once. It keeps no cursor: it deletes what it read (`DELETE …?upto=<highest id read>`), and its list of seen message ids drops any repeat.
 - It answers **every** phone message, including an empty `ops` hello, with a fresh snapshot to `phone` (slot `snapshot`). It also posts one when it (re)connects and when its own state changes (Reminders, deadline and focus-session saves, the Inbox note, the focus timer's running/paused/phase). All of these go through one queue: a post about 1 s after the first trigger, folding later ones in, never two at once. A failed post is not retried; the next change or the phone's next hello (at most 5 min away) brings a fresh one.
-- It skips a `focus.start`, `focus.stop` or `media.*` op more than 60 s old (by the op's `at`), so a start queued on an offline phone doesn't start the timer (or the music) hours later.
 - It keeps the phone's battery, last 100 notifications and texts sealed with its Vault key in `~/Library/Application Support/Deck/phone.sealed`; Unlink deletes it.
 - Settings → Phone shows "Waiting for your phone — scan the code" with the QR code until the first phone message arrives, then "Linked · phone seen <time> ago". A failing poll adds a line saying why.
 - On errors it backs off: 5 s, doubling up to 5 min. It retries at once when the Mac wakes or the network changes.
 
 ## Phone behaviour
-- Changes made on the phone become ops in a local queue file. About 1 s after a change, the phone posts every unsent op as one `ops` message to `mac`. A `200` marks them sent (with the send time); otherwise they stay unsent and are resent later (the Mac skips repeats). Sent ops stay drawn on top of the snapshot until one arrives whose `at` is newer than their send time, so a ticked task doesn't flicker back.
+- Changes made on the phone become ops in a local queue file. About 1 s after a change, the phone posts every unsent op as one `ops` message to `mac`. A `200` marks them sent; otherwise they stay unsent and are resent later (the Mac skips repeats). Ops stay drawn on top of the snapshot until their id appears in `applied`, so a ticked task doesn't flicker back; one sent over a day ago and never acknowledged is dropped. An op queued with a delay (Done on a reminder, 6 s) is held back that long on the phone, whatever else sends meanwhile, so Undo can still take it back.
 - It also sends an `ops` message, empty if nothing is queued, when it links, when Deck opens or comes back to the front, from **Update now**, and every 5 min from the service. The Mac's answer is the snapshot.
 - **Staying connected:** while linked, a foreground service (type `remoteMessaging`, a silent low-importance "Connected to your Mac" notification) long-polls `…/phone?after=0&wait=50`, with a 1 s pause between polls. It applies the newest snapshot, then `DELETE`s up to the highest id it read; like the Mac it keeps no cursor and drops repeats by message id. It backs off on errors like the Mac does (5 s doubling to 5 min); a failed `DELETE` counts as an error. Linking, a new network and a failed send cut the poll (or the backoff wait) short so the next one starts at once.
 - More › Your Mac says "Waiting for your Mac" until the first message from the Mac arrives, then "Updated <time> ago" under the Mac's name, or the problem when the last request failed.
 - If Android stops that service, the phone still sends and fetches every 15 min through WorkManager (network required), and the service comes back when Deck is opened.
-- **Reminders:** the Reminders tab shows the snapshot's tasks as Overdue (a time that passed, or a day before today), Today, Upcoming and No date. Ticking one queues `task.done` about 4 s later, so Undo can take it back first. Quick add (Today) and the Reminders field read the line with the same parser; a line with "remind me (to)" becomes `task.add` while linked (the phrase is dropped from the title), otherwise a calendar event. Deck on the Mac does the same: "remind me" in its quick add makes an Apple Reminder.
+- **Reminders:** the Reminders tab shows the snapshot's tasks as Overdue (a time that passed, or a day before today), Today, Upcoming and No date. Ticking one fades the row out and queues `task.done` 6 s later, with an Undo bar for 5 s that takes it back before it is sent. Quick add (Today) and the Reminders field read the line with the same parser; a line with "remind me (to)" becomes `task.add` while linked (the phrase is dropped from the title), otherwise a calendar event. Deck on the Mac does the same: "remind me" in its quick add makes an Apple Reminder.
 - **Reminder alerts:** after every snapshot the phone sets an exact alarm (USE_EXACT_ALARM) for each reminder with a time still to come and cancels the alarms of ones that are gone, done or moved. The notification ("Due 14:00") has a Done button that queues `task.done`. It isn't shown if the reminder is no longer in the phone's view by then. Alarms are set again from the next snapshot after a reboot.
 - **Keeping the link running:** after linking, the phone asks Android to stop optimising Deck's battery use. More › Your Mac shows a "Keep Deck connected" row while it still is, leading to the OxygenOS steps.
 - When linked, deadlines come from the Mac, including Moodle, custom deadlines and course names. The phone writes them into its own on-phone deadlines calendar for alerts (1 day and 2 h before). Its own Moodle connect is hidden, because the Mac already fetches Moodle.

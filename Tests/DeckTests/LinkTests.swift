@@ -109,6 +109,9 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(seen.count, 1000)
         XCTAssertEqual(seen.first, "1")
         XCTAssertEqual(seen.last, "new")
+        let old = try ops(#"{"ops":[{"id":"p","at":0,"type":"media.toggle"},{"id":"q","at":0,"type":"note","text":"x"}]}"#)
+        XCTAssertEqual(Link.fresh(old, seen: &seen, now: Date(timeIntervalSince1970: 601)), [.note("x")], "a late music command isn't run")
+        XCTAssertEqual(seen.suffix(2), ["p", "q"], "but it is acknowledged")
     }
 
     func testSnapshotShape() throws {
@@ -125,7 +128,7 @@ final class LinkTests: XCTestCase {
                                  focus: .init(running: true, paused: false, rest: false, remaining: 1500),
                                  sessions: [(at, 25), (at - 60, 25), (cal.date(byAdding: .day, value: -1, to: at)!, 25)])
         let json = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: snap)) as! [String: Any]
-        XCTAssertEqual(Set(json.keys), ["at", "mac", "tasks", "deadlines", "inbox", "focus", "media", "events"])
+        XCTAssertEqual(Set(json.keys), ["at", "mac", "tasks", "deadlines", "inbox", "focus", "media", "events", "applied"])
         XCTAssertEqual(json["at"] as? Int64, 1_794_907_800_000)
 
         let t = json["tasks"] as! [[String: Any]]
@@ -152,17 +155,18 @@ final class LinkTests: XCTestCase {
         XCTAssertTrue((paused["focus"] as! [String: Any])["endsAt"] is NSNull)
     }
 
-    func testStaleFocusOpsAreSkipped() throws {
-        let now = Link.ms(at)
-        let list = try ops("""
-        {"ops":[{"id":"a","at":\(now - 60_000),"type":"focus.start","minutes":25},
-                {"id":"b","at":\(now - 60_001),"type":"focus.stop"},
-                {"id":"c","type":"focus.stop"},
-                {"id":"d","at":\(now - 86_400_000),"type":"note","text":"old but fine"}]}
-        """)
-        var seen: [String] = []
-        XCTAssertEqual(Link.fresh(list, seen: &seen, now: at), [.focusStart(25), .note("old but fine")], "over a minute old, or no age, is skipped")
-        XCTAssertEqual(seen, ["a", "b", "c", "d"], "skipped ops are still remembered")
+    func testAppliedIdsGoBackInTheSnapshot() throws {
+        let old = try ops(#"{"ops":[{"id":"a","type":"note","text":"x"},{"id":"b","type":"focus.stop"},{"id":"c","type":"nope"}]}"#)
+        var seen = (0..<300).map { "old\($0)" }
+        XCTAssertEqual(Link.fresh(old, seen: &seen), [.note("x"), .focusStop], "an old focus op is not dropped any more")
+        UserDefaults.standard.set(seen, forKey: Link.seenKey)
+        defer { UserDefaults.standard.removeObject(forKey: Link.seenKey) }
+        let applied = Link.applied()
+        XCTAssertEqual(applied.count, 200)
+        XCTAssertEqual(Array(applied.suffix(3)), ["a", "b", "c"], "skipped ids are acknowledged too, so the phone stops drawing them")
+        let snap = Link.snapshot(now: at, mac: "Mac", tasks: [], deadlines: [], inbox: "",
+                                 focus: .init(running: false, paused: false, rest: false, remaining: 0), sessions: [], applied: applied)
+        XCTAssertEqual(snap["applied"] as? [String], applied)
     }
 
     func testLinkURL() throws {
@@ -173,7 +177,7 @@ final class LinkTests: XCTestCase {
 
     // MARK: companion
 
-    func testMediaOpsDecodeClampAndGoStale() throws {
+    func testMediaOpsDecodeAndClamp() throws {
         let now = Link.ms(at)
         let list = try ops("""
         {"ops":[{"id":"a","at":\(now),"type":"media.toggle"},{"id":"b","at":\(now),"type":"media.next"},
@@ -181,8 +185,8 @@ final class LinkTests: XCTestCase {
                 {"id":"e","at":\(now),"type":"media.volume"},{"id":"f","at":\(now - 120_000),"type":"media.toggle"}]}
         """)
         var seen: [String] = []
-        XCTAssertEqual(Link.fresh(list, seen: &seen, now: at), [.mediaToggle, .mediaNext, .mediaPrevious, .mediaVolume(100)],
-                       "volume is clamped; one without a value, or an old one, is skipped")
+        XCTAssertEqual(Link.fresh(list, seen: &seen, now: at), [.mediaToggle, .mediaNext, .mediaPrevious, .mediaVolume(100), .mediaToggle],
+                       "volume is clamped; one without a value is skipped")
     }
 
     func testMediaSnapshotShape() throws {

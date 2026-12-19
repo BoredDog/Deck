@@ -196,7 +196,7 @@ import SwiftData
                 guard loop != nil, let key = LinkKey.load(), let server else { break }
                 let items = PhoneNotes.items()
                 let hash = items.hashValue
-                guard hash != notesHash, let blob = try? Link.seal(Link.message("notes", PhoneNotes.message(items)), key: key, to: "phone")
+                guard hash != notesHash, let blob = try? Link.seal(Link.message("notes", PhoneNotes.message(items).merging(["applied": Link.applied()]) { $1 }), key: key, to: "phone")
                 else { continue }
                 if (try? await call(server, "/v1/box/\(Link.box(key))/phone", method: "POST", body: blob, slot: "notes", timeout: 60)) != nil {
                     notesHash = hash

@@ -50,6 +50,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.awaitCancellation
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,8 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
+import android.view.HapticFeedbackConstants
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -274,6 +277,8 @@ private fun Camera(
     var quad by remember { mutableStateOf<Quad?>(null) }
     var frame by remember { mutableStateOf(IntSize(3, 4)) }
     var seen by remember { mutableStateOf(Seen.NONE) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    val view = LocalView.current
     val controller = remember {
         LifecycleCameraController(ctx).apply {
             setEnabledUseCases(CameraController.IMAGE_CAPTURE or CameraController.IMAGE_ANALYSIS)
@@ -294,6 +299,7 @@ private fun Camera(
 
     fun capture() {
         if (busyNow != null) return
+        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         onBusy("Capturing…")
         tracker.captured()
         val live = quad?.copyOf()
@@ -324,8 +330,9 @@ private fun Camera(
             val s = tracker.update(d, w, h, t0)
             val q = tracker.quad?.copyOf()
             val fire = s == Seen.STEADY && tracker.armed
+            val p = if (tracker.armed) tracker.progress else 0f
             main.post {
-                quad = q; frame = IntSize(w, h); seen = s
+                quad = q; frame = IntSize(w, h); seen = s; progress = p
                 if (fire && autoNow) capture()
             }
             // At most ~9 looks a second; the camera drops the frames in between, so the phone stays cool.
@@ -384,11 +391,17 @@ private fun Camera(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { TextButton("Photos", Color.White, onPick.takeIf { busy == null }) }
-            Box(
-                Modifier.size(76.dp).border(4.dp, Color.White, CircleShape).padding(8.dp)
-                    .background(if (busy == null) Color.White else dark.tabOff, CircleShape)
-                    .tap(if (busy == null) ::capture else null, Role.Button, dim = true, label = "Take photo"),
-            )
+            Box(Modifier.size(88.dp), contentAlignment = Alignment.Center) {
+                // Fills as the page holds still; auto-capture fires when it is full.
+                if (auto && progress > 0f) Canvas(Modifier.fillMaxSize()) {
+                    drawArc(tint, -90f, 360f * progress, false, style = Stroke(4.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                }
+                Box(
+                    Modifier.size(76.dp).border(4.dp, Color.White, CircleShape).padding(8.dp)
+                        .background(if (busy == null) Color.White else dark.tabOff, CircleShape)
+                        .tap(if (busy == null) ::capture else null, Role.Button, dim = true, label = "Take photo"),
+                )
+            }
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 TextButton(if (pages == 0) "Done" else "Done ($pages)", if (pages > 0) tint else dark.tabOff, onDone.takeIf { pages > 0 && busy == null })
             }

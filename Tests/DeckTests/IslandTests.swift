@@ -34,11 +34,12 @@ import XCTest
         q.push(b, now: now + 1)
         XCTAssertEqual(q.current, a)
         XCTAssertEqual(q.waiting, [b])
-        q.advance(now: now + 2)
+        q.advance(now: now + 1.5)
         XCTAssertEqual(q.current, a, "not expired yet")
-        q.advance(now: now + 3)
+        q.advance(now: now + 2)
         XCTAssertEqual(q.current, b)
-        XCTAssertEqual(q.until, now + 6)
+        XCTAssertEqual(q.until, now + 4)
+        XCTAssertEqual(AlertQueue.seconds(IslandAlert(kind: .text, title: "x", body: String(repeating: "y", count: 400))), 4, "long ones capped")
         q.advance(now: now + 4, force: true)
         XCTAssertNil(q.current)
         XCTAssertNil(q.until)
@@ -59,6 +60,13 @@ import XCTest
         let left = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
         XCTAssertEqual(IslandGeometry.frame(CGSize(width: 100, height: 20), screen: left, visible: CGRect(x: -1920, y: 0, width: 1920, height: 1056)).midX, -960)
         XCTAssertLessThanOrEqual(IslandGeometry.size(activity: .music(title: "x", artist: ""), alert: nil, expanded: false).width, 200)
+        let alert = IslandAlert(kind: .text, title: "Sam", body: "hi")
+        XCTAssertEqual(IslandGeometry.size(activity: .idle, alert: alert, expanded: false, inline: 80).height, IslandGeometry.pill, "in the bar, not below it")
+        XCTAssertEqual(IslandGeometry.size(activity: .idle, alert: alert, expanded: false, inline: nil).height, 44, "no room: hangs below")
+        let live = IslandLive(key: "k", app: "Zomato", title: "Arriving in 5 min")
+        XCTAssertEqual(IslandActivity.pick(focus: nil, live: live, music: ("Song", "Band"), downloads: [], next: nil, now: now), .live(live))
+        XCTAssertEqual(IslandActivity.pick(focus: nil, music: ("Song", "Band"), musicPlaying: false, downloads: [], next: nil, now: now),
+                       .music(title: "Song", artist: "Band", playing: false), "paused music keeps its pill")
     }
 
     func testFocusOnlyLetsTextsAndMeetingsThrough() {
