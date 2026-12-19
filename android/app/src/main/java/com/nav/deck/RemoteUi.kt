@@ -242,14 +242,8 @@ private object Haptic {
     /** OnePlus's own scroll tick (the Clock app's, a 35 ms pulse): the sharpest it has. */
     private const val ONEPLUS_TICK = 308
 
-    // Other phones don't know 308 and return false: the standard clock tick there.
-    private fun tickOnce(v: View) { if (!v.performHapticFeedback(ONEPLUS_TICK)) v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
-
-    /** Press, then release, like the Mac's click: two ticks, the second after the first has ended (35 ms + a gap). */
-    fun click(v: View) {
-        tickOnce(v)
-        v.postDelayed({ tickOnce(v) }, 70)
-    }
+    // One tick, the moment the tap becomes a click (on lift). Other phones don't know 308: the standard clock tick there.
+    fun click(v: View) { if (!v.performHapticFeedback(ONEPLUS_TICK)) v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
 
     fun tick(v: View) = v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
 }
