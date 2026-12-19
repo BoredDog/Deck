@@ -239,11 +239,11 @@ private fun KeyCap(label: String, lit: Boolean, modifier: Modifier, onClick: () 
  * primitives) that's OnePlus's tuned, short key waveforms, where a raw VibrationEffect is barely felt.
  */
 private object Haptic {
-    /** Press, then release 50 ms later, like the Mac's click. */
-    fun click(v: View) {
-        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        v.postDelayed({ v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY_RELEASE) }, 50)
-    }
+    /** OnePlus's own scroll tick (the Clock app's, a 35 ms pulse): the sharpest it has. */
+    private const val ONEPLUS_TICK = 308
+
+    // Other phones don't know 308 and return false: the standard clock tick there.
+    fun click(v: View) { if (!v.performHapticFeedback(ONEPLUS_TICK)) v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
 
     fun tick(v: View) = v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
 }
