@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 /** Fetches your Moodle calendar link and mirrors it into the phone-only Moodle calendar. Every 3 hours, like Deck. */
 object MoodleSync {
     private const val WORK = "moodle"
-    private fun prefs(c: Context) = c.getSharedPreferences("deck", Context.MODE_PRIVATE)
+    private fun prefs(c: Context) = Phone.prefs(c)
 
     fun link(c: Context): URI? = prefs(c).getString("moodleLink", null)?.let(Moodle::link)
     fun lastSync(c: Context): Instant? = prefs(c).getLong("moodleSynced", 0).takeIf { it > 0 }?.let(Instant::ofEpochMilli)

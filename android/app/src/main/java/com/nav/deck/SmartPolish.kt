@@ -43,11 +43,11 @@ object SmartPolish {
     private val lock = Any()
 
     fun model(ctx: Context) = File(ctx.filesDir, "models/gemma.task")
-    fun isOn(ctx: Context) = ctx.getSharedPreferences("deck", 0).getBoolean("smartPolish", false)
+    fun isOn(ctx: Context) = Phone.prefs(ctx).getBoolean("smartPolish", false)
     fun ready(ctx: Context) = isOn(ctx) && model(ctx).isFile
 
     fun setOn(ctx: Context, on: Boolean) {
-        ctx.getSharedPreferences("deck", 0).edit().putBoolean("smartPolish", on).apply()
+        Phone.prefs(ctx).edit().putBoolean("smartPolish", on).apply()
         if (on) warm(ctx) else close()
     }
 

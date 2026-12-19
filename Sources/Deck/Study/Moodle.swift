@@ -181,25 +181,13 @@ enum Moodle {
 
 /// The calendar link holds a private token, so it lives only in the Keychain.
 enum MoodleLink {
-    private static let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                              kSecAttrService as String: "com.nav.deck.moodle", kSecAttrAccount as String: "calendar-link"]
+    private static let item = KeychainItem(service: "com.nav.deck.moodle", account: "calendar-link", label: "Deck Moodle calendar link")
 
-    static func load() -> URL? {
-        var found: CFTypeRef?
-        guard SecItemCopyMatching(item.merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &found) == errSecSuccess,
-              let data = found as? Data, let s = String(data: data, encoding: .utf8) else { return nil }
-        return URL(string: s)
-    }
+    static func load() -> URL? { item.load().flatMap { String(data: $0, encoding: .utf8) }.flatMap { URL(string: $0) } }
 
-    @discardableResult static func save(_ url: URL) -> Bool {
-        delete()
-        let add = item.merging([kSecValueData as String: Data(url.absoluteString.utf8),
-                                kSecAttrLabel as String: "Deck Moodle calendar link",
-                                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 }
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
-    }
+    @discardableResult static func save(_ url: URL) -> Bool { item.save(Data(url.absoluteString.utf8)) }
 
-    static func delete() { SecItemDelete(item as CFDictionary) }
+    static func delete() { item.delete() }
 }
 
 /// Fetches the user's own Moodle calendar: on connect, "Update now", soon after launch and every 3 hours.

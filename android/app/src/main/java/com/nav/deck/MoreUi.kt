@@ -69,7 +69,7 @@ fun MoreTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Uni
     val todo = remember(resumes, LinkSync.version) { setup(ctx).count { it.needed && !it.done } }
     val sound = remember(resumes) { AppGraph.settings(ctx).state.value.enabled }
     val store = remember { CalendarStore(ctx.contentResolver) }
-    val prefs = remember { ctx.getSharedPreferences("deck", 0) }
+    val prefs = remember { Phone.prefs(ctx) }
     var saved by remember { mutableStateOf(prefs.getLong("calendar", -1)) }
     var cals by remember { mutableStateOf(emptyList<Cal>()) }
     LaunchedEffect(resumes) { cals = withContext(Dispatchers.IO) { runCatching { store.writable() }.getOrDefault(emptyList()) } }
@@ -132,7 +132,7 @@ private fun YourMacPage(resumes: Int, push: (String) -> Unit, back: () -> Unit) 
         PhoneSection(resumes, push)
         FindSection(resumes, push)
         // Android needs a notification to keep the connection open; turning its channel off hides it and the connection stays.
-        Section(footer = "Turn off \"Deck status\" on the next screen. Deck stays connected and the equalizer keeps running; only the notification goes.") {
+        Section(footer = "Deck keeps running; only the notification goes.") {
             ActionRow("Hide the status notification") {
                 ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                     .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)
@@ -196,7 +196,7 @@ private fun AboutPage(back: () -> Unit) {
     val ctx = LocalContext.current
     val version = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
     PushedScreen("About", back) {
-        Section(footer = "Your calendar, reminders, notes and scans, linked to Deck on your Mac through your own home server. Nothing goes to anyone else.") {
+        Section {
             ListRow("Deck", value = version)
         }
         Section("Shortcuts") {
@@ -448,7 +448,7 @@ private fun LinkScreen(push: (String) -> Unit, back: () -> Unit) {
     var text by remember { mutableStateOf("") }
     fun link() { if (text.isNotBlank() && LinkSync.open(ctx, text)) text = "" }
     PushedScreen("Your Mac", back) {
-        Section(footer = "See your Mac's reminders, notes, deadlines and focus timer on this phone.") {
+        Section {
             ChevronRow("How to link") { push("linkHelp") }
         }
         Section(

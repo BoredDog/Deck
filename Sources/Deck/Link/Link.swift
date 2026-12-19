@@ -279,48 +279,49 @@ enum Link {
     }
 }
 
+/// One Keychain generic-password item (this-device-only), shared by the link key, server link and Moodle link.
+struct KeychainItem {
+    let service: String, account: String, label: String
+    private var query: [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account] }
+
+    func load() -> Data? {
+        var found: CFTypeRef?
+        guard SecItemCopyMatching(query.merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &found) == errSecSuccess else { return nil }
+        return found as? Data
+    }
+
+    /// Replaces any old value. False when the Keychain won't take it.
+    @discardableResult func save(_ data: Data) -> Bool {
+        delete()
+        let add = query.merging([kSecValueData as String: data, kSecAttrLabel as String: label,
+                                 kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 }
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
+    func delete() { SecItemDelete(query as CFDictionary) }
+}
+
 /// The link key: 32 random bytes, only in the Keychain.
 enum LinkKey {
-    private static let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                              kSecAttrService as String: "com.nav.deck.link", kSecAttrAccount as String: "phone"]
+    private static let item = KeychainItem(service: "com.nav.deck.link", account: "phone", label: "Deck phone link key")
 
-    static func load() -> Data? {
-        var found: CFTypeRef?
-        guard SecItemCopyMatching(item.merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &found) == errSecSuccess,
-              let data = found as? Data, data.count == 32 else { return nil }
-        return data
-    }
+    static func load() -> Data? { item.load().flatMap { $0.count == 32 ? $0 : nil } }
 
     /// A new key, replacing any old one. Nil when the Keychain won't take it.
     static func make() -> Data? {
-        delete()
         let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        let add = item.merging([kSecValueData as String: key, kSecAttrLabel as String: "Deck phone link key",
-                                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 }
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess ? key : nil
+        return item.save(key) ? key : nil
     }
 
-    static func delete() { SecItemDelete(item as CFDictionary) }
+    static func delete() { item.delete() }
 }
 
 /// The mailbox server link (base URL and token), only in the Keychain.
 enum MailboxServer {
-    private static let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                              kSecAttrService as String: "com.nav.deck.link", kSecAttrAccount as String: "server"]
+    private static let item = KeychainItem(service: "com.nav.deck.link", account: "server", label: "Deck phone mailbox server")
 
-    static func load() -> Link.Server? {
-        var found: CFTypeRef?
-        guard SecItemCopyMatching(item.merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &found) == errSecSuccess,
-              let data = found as? Data else { return nil }
-        return Link.server(String(decoding: data, as: UTF8.self))
-    }
+    static func load() -> Link.Server? { item.load().flatMap { Link.server(String(decoding: $0, as: UTF8.self)) } }
 
     /// Keeps the server link as pasted; it is parsed again on load.
-    static func save(_ link: String) -> Bool {
-        SecItemDelete(item as CFDictionary)
-        let add = item.merging([kSecValueData as String: Data(link.trimmingCharacters(in: .whitespacesAndNewlines).utf8),
-                                kSecAttrLabel as String: "Deck phone mailbox server",
-                                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 }
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
-    }
+    static func save(_ link: String) -> Bool { item.save(Data(link.trimmingCharacters(in: .whitespacesAndNewlines).utf8)) }
 }

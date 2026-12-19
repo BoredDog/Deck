@@ -206,7 +206,8 @@ fun Modifier.tap(onClick: (() -> Unit)?, role: Role = Role.Button, dim: Boolean 
     if (onClick == null) return this
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val look = if (dim) alpha(if (pressed) 0.35f else 1f) else background(if (pressed) C.press else Color.Transparent)
+    // Modifier.alpha / Modifier.background, not this.alpha: on `this` they'd copy the whole chain so far, doubling every padding before .tap().
+    val look = if (dim) Modifier.alpha(if (pressed) 0.35f else 1f) else Modifier.background(if (pressed) C.press else Color.Transparent)
     return then(look).clickable(source, null, role = role, onClickLabel = label, onClick = onClick)
 }
 

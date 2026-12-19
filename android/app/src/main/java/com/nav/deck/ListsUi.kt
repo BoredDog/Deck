@@ -102,8 +102,8 @@ fun RemindersTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -
             FieldRow(text, { text = it }, "New reminder", onDone = ::add, action = "Add", actionColor = if (parsed != null) C.tint else null)
         }
         when {
-            snap == null -> Section { GreyRow("Your reminders arrive from your Mac in a moment.") }
-            groups.isEmpty() -> Section(footer = "Pull down to check with your Mac.") { EmptyRow("Nothing left to do. Enjoy it.") }
+            snap == null -> Section { GreyRow("Waiting for your Mac…") }
+            groups.isEmpty() -> Section { EmptyRow("Nothing left to do.") }
             else -> for ((g, list) in groups) Section(g.title) {
                 for (t in list) AnimatedVisibility(t.id !in leaving, exit = fadeOut(tween(250)) + shrinkVertically(tween(250))) { Swipe("Done", C.accent, { done(t) }, C.onAccent) {
                     ListRow(
@@ -146,9 +146,9 @@ fun NotesTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Un
     TabScreen("Notes", notes?.let { if (it.size == 1) "1 note" else "${it.size} notes" } ?: "Waiting for your Mac") {
         FilledButton("New note") { push("note:new:${UUID.randomUUID()}") }
         Section { FieldRow(query, { query = it }, "Search notes") }
-        if (notes == null) { Section { GreyRow("Your notes arrive from your Mac in a moment.") }; return@TabScreen }
+        if (notes == null) { Section { GreyRow("Waiting for your Mac…") }; return@TabScreen }
         val shown = notes.filter { query.isBlank() || Search.matches(it.title + "\n" + it.body, query) }
-        if (shown.isEmpty()) Section { EmptyRow(if (query.isBlank()) "No notes yet. Tap New note to write one." else "No notes match.") }
+        if (shown.isEmpty()) Section { EmptyRow(if (query.isBlank()) "No notes yet." else "No notes match.") }
         for ((folder, list) in shown.groupBy { if (it.isInbox) "Pinned" else it.folder.ifEmpty { "Notes" } }) Section(folder) {
             for (n in list) {
                 val line = if (query.isBlank()) n.body.lines().firstOrNull { it.isNotBlank() }?.trim() else Search.snippet(n.body, query)

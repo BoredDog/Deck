@@ -59,7 +59,7 @@ object LinkSync {
     var arrivals by mutableIntStateOf(0)
         private set
 
-    private fun prefs(c: Context) = c.getSharedPreferences("deck", Context.MODE_PRIVATE)
+    private fun prefs(c: Context) = Phone.prefs(c)
     private val main = Handler(Looper.getMainLooper())
     private val files = Any()
     private val sending = Any()

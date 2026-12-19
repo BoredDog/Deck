@@ -257,7 +257,7 @@ private fun TodayTab(resumes: Int, page: String?, push: (String) -> Unit, back: 
 @Composable
 private fun QuickAdd(store: CalendarStore, resumes: Int, linked: Boolean, focusAdd: Int, added: () -> Unit) {
     val ctx = LocalContext.current
-    val prefs = remember { ctx.getSharedPreferences("deck", 0) }
+    val prefs = remember { Phone.prefs(ctx) }
     var cals by remember { mutableStateOf(emptyList<Cal>()) }
     val saved = prefs.getLong("calendar", -1)
     var text by remember { mutableStateOf("") }
@@ -338,7 +338,7 @@ fun SmartPolishPage(back: () -> Unit) {
         else -> "Model not set up"
     }
     PushedScreen("Smart polish", back) {
-        Section(footer = "Tidies what you type with an AI model that runs on this phone. Nothing leaves the phone.") {
+        Section(footer = "Runs on this phone. Nothing leaves it.") {
             ToggleRow("Smart polish", null, on) { on = !on; SmartPolish.setOn(ctx, on) }
         }
         Section(

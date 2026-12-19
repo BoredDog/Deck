@@ -199,7 +199,7 @@ private fun Apps(st: SoundState) {
         else -> null
     }
     Section("Apps", footer, if (late) C.warn else C.text2) {
-        if (st.sessions.isEmpty()) GreyRow("Play music in Spotify, YouTube Music or Poweramp.")
+        if (st.sessions.isEmpty()) GreyRow("Nothing playing.")
         for (s in st.sessions) {
             val (color, note) = when {
                 s.error != null -> C.warn to "Failed"

@@ -73,7 +73,7 @@ object Backup {
     /** The periodic and the "Back up now" job never upload at once. */
     private val photosBusy = AtomicBoolean(false)
 
-    private fun prefs(c: Context) = c.getSharedPreferences("deck", Context.MODE_PRIVATE)
+    private fun prefs(c: Context) = Phone.prefs(c)
     private fun granted(c: Context, p: String) = c.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     /** Fixed the first time, so renaming the phone doesn't start a second folder on the server. */

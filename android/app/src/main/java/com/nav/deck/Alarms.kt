@@ -32,7 +32,7 @@ object Alarms {
 
     fun plan(c: Context, tasks: List<Task>) {
         val am = c.getSystemService(AlarmManager::class.java)
-        val prefs = c.getSharedPreferences("deck", Context.MODE_PRIVATE)
+        val prefs = Phone.prefs(c)
         val want = ReminderList.alarms(tasks, System.currentTimeMillis())
         val had = prefs.getStringSet(KEY, null).orEmpty()
         for (id in had - want.map { it.id }.toSet()) am.cancel(pending(c, FIRE, id))

@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Deck's slide-in panel: full height, 380pt wide, from the right edge of the screen with the pointer.
+/// Deck's side panel: full height, 380pt wide, at the right edge of the screen with the pointer; fades in and out.
 /// Floats over any app on every Space. Esc, a click outside (on release, not while dragging) or the same trigger closes it.
 @MainActor final class QuickPanel {
     static let shared = QuickPanel()
@@ -24,12 +24,14 @@ import AppKit
         let end = NSRect(x: area.maxX - Self.width, y: area.minY, width: Self.width, height: area.height)
         let p = panel ?? makePanel()
         panel = p
-        p.setFrame(end.offsetBy(dx: Self.width, dy: 0), display: false)
+        // Fades in where it sits: sliding in from past the screen's edge showed it on a monitor to the right.
+        p.setFrame(end, display: false)
+        p.alphaValue = 0
         p.makeKeyAndOrderFront(nil)
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.2
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            p.animator().setFrame(end, display: true)
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            p.animator().alphaValue = 1
         }
         SystemMonitor.shared.startPolling()
         NowPlaying.shared.viewing(true)
@@ -65,9 +67,9 @@ import AppKit
         SystemMonitor.shared.stopPolling()
         NowPlaying.shared.viewing(false)
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.2
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            p.animator().setFrame(p.frame.offsetBy(dx: Self.width, dy: 0), display: true)
+            ctx.duration = 0.15
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            p.animator().alphaValue = 0
         }, completionHandler: {
             MainActor.assumeIsolated { if !QuickPanel.shared.shown { p.orderOut(nil) } }
         })
