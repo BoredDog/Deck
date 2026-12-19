@@ -1,5 +1,6 @@
-import Foundation
+import AppKit
 import CryptoKit
+import EventKit
 import Security
 import SwiftData
 
@@ -207,7 +208,7 @@ enum Link {
     /// The reply: this Mac's state after the ops ran, as docs/sync.md lays it out.
     static func snapshot(now: Date, mac: String, tasks: [PlanTask], deadlines: [Deadline], inbox: String,
                          focus: FocusState, sessions: [(start: Date, minutes: Int)], media: Any = NSNull(),
-                         cal: Calendar = .current) -> [String: Any] {
+                         events: [[String: Any]] = [], cal: Calendar = .current) -> [String: Any] {
         let weekEnd = cal.date(byAdding: .day, value: 8, to: cal.startOfDay(for: now))!
         let dated = tasks.filter { $0.due.map { $0 < weekEnd } ?? false }.sorted { $0.due! < $1.due! }
         let later = tasks.filter { $0.due.map { $0 >= weekEnd } ?? false }.sorted { $0.due! < $1.due! }
@@ -226,8 +227,29 @@ enum Link {
             "focus": ["running": focus.running, "paused": focus.paused, "phase": focus.rest ? "rest" : "focus",
                       "endsAt": ticking ? ms(now + Double(focus.remaining)) : NSNull(), "remaining": focus.remaining,
                       "todayMinutes": today, "streak": Days.streak(sessions.map(\.start), today: now, cal: cal)] as [String: Any],
-            "media": media,
+            "media": media, "events": events,
         ]
+    }
+
+    /// The snapshot's `events`: now to the end of tomorrow, every calendar, at most 40, read live from EventKit.
+    /// Cancelled ones are left out (Exchange often cancels rather than deletes).
+    @MainActor static func events(now: Date = .now, cal: Calendar = .current) -> [[String: Any]] {
+        let p = Planner.shared
+        guard p.calendarAccess else { return [] }
+        let end = cal.date(byAdding: .day, value: 2, to: cal.startOfDay(for: now))!
+        return p.store.events(matching: p.store.predicateForEvents(withStart: now, end: end, calendars: nil))
+            .filter { $0.endDate > now && $0.status != .canceled }
+            .sorted { $0.startDate < $1.startDate }.prefix(40).map { e in
+                let c = e.calendar?.cgColor.flatMap { NSColor(cgColor: $0)?.usingColorSpace(.sRGB) }
+                return ["title": e.title ?? "", "start": ms(e.startDate), "end": ms(e.endDate), "allDay": e.isAllDay,
+                        "calendar": e.calendar?.title ?? "", "color": c.map { hex(red: $0.redComponent, green: $0.greenComponent, blue: $0.blueComponent) } ?? ""]
+            }
+    }
+
+    /// "#RRGGBB".
+    static func hex(red: CGFloat, green: CGFloat, blue: CGFloat) -> String {
+        func b(_ v: CGFloat) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", b(red), b(green), b(blue))
     }
 
     @MainActor static func snapshot() async -> [String: Any] {
@@ -237,7 +259,8 @@ enum Link {
         return snapshot(now: .now, mac: macName, tasks: tasks, deadlines: (try? Store.context.fetch(FetchDescriptor<Deadline>())) ?? [],
                             inbox: NoteFiles.read(NoteFiles.inboxURL) ?? "",
                             focus: FocusState(running: t.running, paused: t.paused, rest: t.phase == .rest, remaining: t.remaining),
-                            sessions: sessions, media: NowPlaying.live.value.map { media($0, volume: SystemVolume.get()) } ?? NSNull())
+                            sessions: sessions, media: NowPlaying.live.value.map { media($0, volume: SystemVolume.get()) } ?? NSNull(),
+                            events: events())
     }
 
     /// The snapshot's `media`: what's playing and the output volume, or null when nothing is.

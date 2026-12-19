@@ -181,7 +181,8 @@ struct AppVolumes: View {
 /// The equalizer folded into one line for the menu bar; tap to show the bands.
 struct CollapsedEqualizer: View {
     @ObservedObject private var eq = Equalizer.shared
-    @AppStorage("menuEQOpen") private var open = false
+    static let openKey = "menuEQOpen"
+    @AppStorage(openKey) private var open = false
 
     private var presetName: String { eq.allPresets.first { $0.1 == eq.gains }?.0 ?? "Custom" }
 
@@ -191,7 +192,7 @@ struct CollapsedEqualizer: View {
                 Button { open.toggle() } label: { // no animation: an animated resize makes the menu bar window drift
                     HStack(spacing: 8) {
                         TileLabel(text: "Equalizer")
-                        Text(eq.on ? presetName : "Off").font(F.mono(11)).foregroundStyle(eq.on ? C.text : C.muted).lineLimit(1)
+                        Text(eq.on ? "On · " + presetName : "Off").font(F.mono(11)).foregroundStyle(eq.on ? C.text : C.muted).lineLimit(1)
                         Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(C.muted)
                             .rotationEffect(.degrees(open ? 180 : 0))
                         Spacer()

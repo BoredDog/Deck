@@ -1,0 +1,7 @@
+<!-- Quick add: a lime pill drawn 36dp tall inside its 48dp touch target. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:insetTop="6dp" android:insetBottom="6dp">
+    <shape android:shape="rectangle">
+        <corners android:radius="18dp" />
+        <solid android:color="@color/widget_accent" />
+    </shape>
+</inset>

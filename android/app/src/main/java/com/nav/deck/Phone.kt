@@ -42,11 +42,11 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
@@ -197,6 +197,8 @@ object Phone {
             "clipboard" -> m.optString("text").takeIf { it.isNotEmpty() }?.let { copy(c, it); show(c, "Clipboard from $mac", it, null, clip = true) }
             "share" -> share(c, m, mac)
             "ring" -> if (!Relay.stale(m.optLong("at"), System.currentTimeMillis())) Ring.start(c)
+            // Dismissed on the Mac (a banner closed, or its list cleared): clear it here too.
+            "notify.dismiss" -> NotifyListener.dismiss((m.optJSONArray("keys")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList()) + m.optString("key"))
         }
     }
 
@@ -293,6 +295,9 @@ object Phone {
 class NotifyListener : NotificationListenerService() {
     private val sent = HashMap<String, String>()
 
+    override fun onListenerConnected() { live = this }
+    override fun onListenerDisconnected() { if (live === this) live = null }
+
     override fun onNotificationPosted(sbn: StatusBarNotification, map: RankingMap) {
         if (!Phone.notifyOn(this) || LinkSync.link(this) == null) return
         val r = Ranking().also { map.getRanking(sbn.key, it) }
@@ -309,6 +314,19 @@ class NotifyListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (sent.remove(sbn.key) != null) LinkSync.post(this, "notify.remove", "key" to sbn.key)
+    }
+
+    companion object {
+        @Volatile private var live: NotifyListener? = null
+
+        /** Clears these notifications on the phone. Forgotten first, so the Mac isn't told about a removal it asked for. */
+        fun dismiss(keys: List<String>) {
+            val l = live ?: return
+            // On the main thread, where the listener's callbacks use `sent` too.
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                for (k in keys.filter { it.isNotEmpty() }) { l.sent.remove(k); runCatching { l.cancelNotification(k) } }
+            }
+        }
     }
 }
 
@@ -341,8 +359,12 @@ class RingActivity : ComponentActivity() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         setContent {
-            Column(Modifier.fillMaxSize().background(C.bg).padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Txt("Your Mac is looking for this phone", F.large, align = TextAlign.Center)
+            Column(Modifier.fillMaxSize().background(C.bg).padding(vertical = 24.dp), verticalArrangement = Arrangement.Center) {
+                Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Dot(C.live)
+                    Txt("FIND MY PHONE", F.label, Modifier.padding(start = 8.dp), C.text2, maxLines = 1)
+                }
+                Txt("Your Mac is looking for this phone", F.large, Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp))
                 FilledButton("Stop") { Ring.stop(this@RingActivity); finish() }
             }
         }

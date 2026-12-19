@@ -9,7 +9,11 @@ Sources (each optional; the build still works with none of them):
   documents   : FUNSD scans (URL + sha256), DocLayNet v1.2 pages (Hugging Face parquet), procedural pages
   backgrounds : COCO val2017 photos (URL + size + zip CRC), procedural surfaces
   fonts       : a few OFL Google Fonts (pinned commit + sha256), plus whatever the system has
-  val_real    : SmartDoc 2015 challenge 1 frames (URL + sha256), plus your own photos (--own-photos)
+  real photos : SmartDoc 2015 challenge 1 frames (URL + sha256), split by BACKGROUND so no scene is in both:
+                --real-val-bgs (default background04,background05) -> val_real (~--smartdoc frames),
+                the other 3 backgrounds -> train (~--smartdoc-train frames, photometric augmentation only).
+                The same 6 documents appear in both, so val_real is optimistic for unseen documents.
+                Plus your own photos (--own-photos) -> val_real.
 
 Usage:
   python make_dataset.py --out data --train 30000 --val 2000            # full build
@@ -97,20 +101,20 @@ def clip_poly(p, w, h):
 
 def camera_quad(rng, aspect):
     """Project a page (width 1, height aspect) seen by a tilted phone camera. Returns 4 points in page order."""
-    rz, rx, ry = np.radians([rng.uniform(-40, 40), np.clip(rng.normal(0, 14), -38, 38), np.clip(rng.normal(0, 14), -38, 38)])
+    rz, rx, ry = np.radians([rng.uniform(-40, 40), np.clip(rng.normal(0, 18), -55, 55), np.clip(rng.normal(0, 18), -55, 55)])
     Rz = np.array([[math.cos(rz), -math.sin(rz), 0], [math.sin(rz), math.cos(rz), 0], [0, 0, 1]])
     Rx = np.array([[1, 0, 0], [0, math.cos(rx), -math.sin(rx)], [0, math.sin(rx), math.cos(rx)]])
     Ry = np.array([[math.cos(ry), 0, math.sin(ry)], [0, 1, 0], [-math.sin(ry), 0, math.cos(ry)]])
     pts = np.array([[-.5, -aspect / 2, 0], [.5, -aspect / 2, 0], [.5, aspect / 2, 0], [-.5, aspect / 2, 0]])
     p = pts @ (Rz @ Ry @ Rx).T
-    p[:, 2] += rng.uniform(1.3, 3.0) * max(1.0, aspect)
+    p[:, 2] += rng.uniform(1.1, 3.0) * max(1.0, aspect)  # >1.0 keeps z > 0 at 55 deg
     return p[:, :2] / p[:, 2:3]
 
 
 def place_quad(rng, q, W, H, cut):
-    """Scale the quad to fill 25-100% of the frame and position it. cut=k pushes exactly k corners outside."""
+    """Scale the quad to fill 15-100% of the frame and position it. cut=k pushes exactly k corners outside."""
     q = q - q.mean(0)
-    q *= math.sqrt(rng.uniform(0.25, 1.0) * W * H / max(poly_area(q), 1e-9))
+    q *= math.sqrt(rng.uniform(0.15, 1.0) * W * H / max(poly_area(q), 1e-9))
     if cut:
         for _ in range(60):
             t = np.array([rng.uniform(-0.05, 1.05) * W, rng.uniform(-0.05, 1.05) * H])
@@ -346,7 +350,7 @@ def load_real_page(rng, path):
 
 def background(rng, W, H, split):
     bgs = SRC["bgs"][split]
-    if bgs and rng.random() < .45:
+    if bgs and rng.random() < .6:
         a = cv2.imread(str(bgs[rng.integers(len(bgs))]))
         if a is not None:
             a = cv2.cvtColor(a, cv2.COLOR_BGR2RGB)
@@ -374,6 +378,23 @@ def background(rng, W, H, split):
         step, col = int(rng.integers(20, 80)), rng.uniform(60, 200, 3)
         a[::step, :] = col; a[:, ::step] = col
     return np.broadcast_to(a, (H, W, 3)).astype(np.float32).copy()
+
+
+def clutter(rng, img, W, H):
+    """Desk objects: mugs/coins (ellipses), phones/books (rotated boxes), pens/cables (thick lines)."""
+    for _ in range(int(rng.integers(1, 7))):
+        c = tuple(float(v) for v in rng.uniform(0, 230, 3))
+        x, y, r = int(rng.integers(W)), int(rng.integers(H)), int(rng.uniform(.03, .2) * max(W, H))
+        k = rng.integers(3)
+        if k == 0:
+            cv2.ellipse(img, (x, y), (r, int(r * rng.uniform(.5, 1))), float(rng.uniform(0, 180)), 0, 360, c, -1, cv2.LINE_AA)
+        elif k == 1:
+            box = cv2.boxPoints(((x, y), (r * 2, r * rng.uniform(.4, 1.5)), float(rng.uniform(0, 180))))
+            cv2.fillPoly(img, [box.astype(np.int32)], c, cv2.LINE_AA)
+        else:
+            th = rng.uniform(0, math.pi)
+            d = np.array([math.cos(th), math.sin(th)]) * r * 2
+            cv2.line(img, (int(x - d[0]), int(y - d[1])), (int(x + d[0]), int(y + d[1])), c, max(2, r // 8), cv2.LINE_AA)
 
 
 def draw_hand(rng, img, quad, W, H):
@@ -419,16 +440,19 @@ def photo_effects(rng, a, W, H):
     r2 = ((xx / W - .5) ** 2 + (yy / H - .5) ** 2) / .5
     a *= (1 - rng.uniform(0, .45) * r2)[..., None]  # vignetting
     a = 255 * (np.clip(a, 0, 255) / 255) ** rng.uniform(.75, 1.35)  # exposure
-    if rng.random() < .3:
-        a = cv2.GaussianBlur(a, (0, 0), rng.uniform(.5, 2.0))
-    elif rng.random() < .25:
-        k = int(rng.integers(3, 12)); ker = np.zeros((k, k), np.float32); ker[k // 2] = 1
+    dark = rng.random() < .2
+    if dark:  # low light: dim, flat, noisy
+        a = a * rng.uniform(.15, .5) + rng.uniform(0, 10)
+    if rng.random() < .25:
+        a = cv2.GaussianBlur(a, (0, 0), rng.uniform(.5, 2.5))
+    elif rng.random() < .4:  # motion blur (hand shake)
+        k = int(rng.integers(3, 25)); ker = np.zeros((k, k), np.float32); ker[k // 2] = 1
         ker = cv2.warpAffine(ker, cv2.getRotationMatrix2D((k / 2 - .5, k / 2 - .5), rng.uniform(0, 180), 1), (k, k))
         a = cv2.filter2D(a, -1, ker / max(ker.sum(), 1e-6))
     if rng.random() < .2:
         s = rng.uniform(.4, .8)
         a = cv2.resize(cv2.resize(a, (int(W * s), int(H * s)), interpolation=cv2.INTER_AREA), (W, H))
-    a += rng.normal(0, rng.uniform(0, 7), a.shape).astype(np.float32)
+    a += rng.normal(0, rng.uniform(4, 16) if dark else rng.uniform(0, 7), a.shape).astype(np.float32)
     return np.clip(a, 0, 255).astype(np.uint8)
 
 
@@ -437,15 +461,15 @@ def photo_effects(rng, a, W, H):
 def make_sample(rng, W, H, split, negative):
     img = background(rng, W, H, split)
     if negative:
-        if rng.random() < .3:  # non-document clutter
-            for _ in range(int(rng.integers(1, 4))):
-                c = tuple(float(v) for v in rng.uniform(0, 200, 3))
-                cv2.circle(img, (int(rng.integers(W)), int(rng.integers(H))), int(rng.integers(10, W // 4)), c, -1, cv2.LINE_AA)
-        if rng.random() < .15:
+        if rng.random() < .5:  # non-document clutter
+            clutter(rng, img, W, H)
+        if rng.random() < .3:
             q = place_quad(rng, camera_quad(rng, 1.3), W, H, 0)
             draw_hand(rng, img, q, W, H)
         return photo_effects(rng, img, W, H), None
 
+    if rng.random() < .5:
+        clutter(rng, img, W, H)
     docs = SRC["docs"][split]
     page = load_real_page(rng, docs[rng.integers(len(docs))]) if docs and rng.random() < .55 else render_page(rng)
     page = np.rot90(page, int(rng.choice([0, 0, 0, 1, 2, 3]))).copy()
@@ -486,7 +510,7 @@ def make_sample(rng, W, H, split, negative):
     corners = order_corners(quad)
     inside = (corners[:, 0] >= 0) & (corners[:, 0] < W) & (corners[:, 1] >= 0) & (corners[:, 1] < H)
     vis = np.where(inside, 2, 0)
-    if rng.random() < .15:
+    if rng.random() < .3:
         hm = draw_hand(rng, img, quad, W, H)
         for i in np.where(inside)[0]:
             if hm[int(corners[i, 1]), int(corners[i, 0])] > .5:
@@ -525,13 +549,19 @@ def _job(a):
 
 # ---------------------------------------------------------------- real-photo validation
 
-def write_real(out, name, rgb, corners):
-    """corners: (4,2) pixel coords in any order, or None for 'no document'."""
+def write_real(out, name, rgb, corners, split="val_real", rng=None):
+    """corners: (4,2) pixel coords in any order, or None for 'no document'.
+    rng given (training frames): photometric effects + random JPEG quality, never geometric changes."""
     h, w = rgb.shape[:2]
     s = 640 / max(h, w)
     rgb = cv2.resize(rgb, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
     H, W = rgb.shape[:2]
-    cv2.imwrite(str(out / "images" / "val_real" / f"{name}.jpg"), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 92])
+    q = 92
+    if rng is not None:
+        if rng.random() < .7:
+            rgb = photo_effects(rng, rgb.astype(np.float32), W, H)
+        q = int(rng.integers(45, 96))
+    cv2.imwrite(str(out / "images" / split / f"{name}.jpg"), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, q])
     label = ""
     if corners is not None:
         c = order_corners(np.asarray(corners, float) * s)
@@ -541,28 +571,47 @@ def write_real(out, name, rgb, corners):
         kp = np.clip(c / [W, H], 0, 1)
         label = (f"0 {(x0 + x1) / 2 / W:.6f} {(y0 + y1) / 2 / H:.6f} {(x1 - x0) / W:.6f} {(y1 - y0) / H:.6f} "
                  + " ".join(f"{x:.6f} {y:.6f} {2 if k else 0}" for (x, y), k in zip(kp, inside)) + "\n")
-    (out / "labels" / "val_real" / f"{name}.txt").write_text(label)
+    (out / "labels" / split / f"{name}.txt").write_text(label)
 
 
-def build_smartdoc(cache, out, n):
+def build_smartdoc(cache, out, n_val, n_train, val_bgs, seed):
+    """Split by background: frames of val_bgs -> val_real, frames of the other backgrounds -> train.
+    About 6,000 frames per background; keep every step-th frame of each video."""
     tgz = _fetch(SMARTDOC[0], cache / "dl" / "smartdoc_frames.tar.gz", sha256=SMARTDOC[1])
-    step = max(1, 24000 // n)
-    frames, meta = {}, None
-    with tarfile.open(tgz, "r|gz") as tf:  # one streaming pass; keep every step-th frame
+    step_val = max(1, 6000 * len(val_bgs) // max(n_val, 1))
+    step_tr = max(1, 6000 * (5 - len(val_bgs)) // max(n_train, 1)) if n_train else 0
+    ext = cache / "smartdoc_frames"  # kept frames go to disk, not RAM
+    keep, meta = set(), None
+    with tarfile.open(tgz, "r|gz") as tf:  # one streaming pass
         for m in tf:
             if m.name.endswith("metadata.csv.gz"):
                 meta = gzip.decompress(tf.extractfile(m).read()).decode()
-            elif m.name.endswith(".jpeg") and (int(Path(m.name).stem.split("_")[-1]) - 1) % step == 0:
-                frames["/".join(Path(m.name).parts[-3:])] = tf.extractfile(m).read()  # bgXX/model/frame_NNNN.jpeg
-    k = 0
+            elif m.name.endswith(".jpeg"):
+                key = Path(*Path(m.name).parts[-3:])  # backgroundXX/model/frame_NNNN.jpeg
+                step = step_val if key.parts[0] in val_bgs else step_tr
+                if ".." in key.parts or not step or (int(key.stem.split("_")[-1]) - 1) % step:
+                    continue
+                keep.add(key.as_posix())
+                if not (ext / key).exists():
+                    (ext / key).parent.mkdir(parents=True, exist_ok=True)
+                    (ext / key).write_bytes(tf.extractfile(m).read())
+    bgs = {k.split("/")[0] for k in keep}
+    assert set(val_bgs) <= bgs, f"--real-val-bgs {sorted(val_bgs)} not all in the archive's backgrounds {sorted(bgs)}"
+    rng = np.random.default_rng([seed, 7])
+    counts = {"train": 0, "val_real": 0}
     for row in csv.DictReader(io.StringIO(meta)):
-        if row["image_path"] not in frames:
+        if row["image_path"] not in keep:
             continue
-        rgb = cv2.cvtColor(cv2.imdecode(np.frombuffer(frames[row["image_path"]], np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+        split = "val_real" if row["image_path"].split("/")[0] in val_bgs else "train"
+        rgb = cv2.cvtColor(cv2.imread(str(ext / row["image_path"])), cv2.COLOR_BGR2RGB)
         c = [[float(row[f"{p}_x"]), float(row[f"{p}_y"])] for p in ("tl", "tr", "br", "bl")]
-        write_real(out, f"smartdoc_{k:05d}", rgb, c)
-        k += 1
-    return k
+        k = counts[split]
+        if split == "train":
+            write_real(out, f"train_smartdoc_{k:05d}", rgb, c, "train", rng)
+        else:
+            write_real(out, f"smartdoc_{k:05d}", rgb, c)
+        counts[split] += 1
+    return {**counts, "val_backgrounds": sorted(val_bgs), "train_backgrounds": sorted(bgs - set(val_bgs))}
 
 
 def build_own(out, d):
@@ -628,7 +677,9 @@ def main():
     ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
     ap.add_argument("--negatives", type=float, default=0.10)
     ap.add_argument("--doclaynet", type=int, default=3000, help="DocLayNet pages to fetch (0 = skip)")
-    ap.add_argument("--smartdoc", type=int, default=400, help="SmartDoc frames for val_real (0 = skip)")
+    ap.add_argument("--smartdoc", type=int, default=400, help="SmartDoc frames for val_real (0 = skip SmartDoc)")
+    ap.add_argument("--smartdoc-train", type=int, default=4000, help="SmartDoc frames for train, from the other backgrounds (0 = none)")
+    ap.add_argument("--real-val-bgs", default="background04,background05", help="SmartDoc backgrounds held out for val_real")
     ap.add_argument("--own-photos", help="folder with corners.csv + photos, added to val_real")
     ap.add_argument("--no-download", action="store_true", help="procedural documents/backgrounds only")
     ap.add_argument("--preview", nargs=2, metavar=("N", "DIR"), help="draw labels on the first N train images")
@@ -658,7 +709,7 @@ def main():
 
     for split, n in (("train", a.train), ("val", a.val)):
         stamp = out / f".done_{split}"
-        sig = json.dumps({"n": n, "seed": a.seed, "size": a.size, "sources": used})
+        sig = json.dumps({"n": n, "seed": a.seed, "size": a.size, "sources": used, "version": 2})
         if stamp.exists() and stamp.read_text() == sig:
             print(f"{split}: already built ({n})")
             continue
@@ -671,22 +722,34 @@ def main():
                     print(f"{split}: {k}/{n}", flush=True)
         stamp.write_text(sig)
 
-    real = 0
     if not a.no_download and a.smartdoc or a.own_photos:
         for d in ("images", "labels"):
             (out / d / "val_real").mkdir(parents=True, exist_ok=True)
-    if not a.no_download and a.smartdoc and not (out / ".done_smartdoc").exists():
-        try:
-            print("source: smartdoc (val_real)", flush=True)
-            real += build_smartdoc(cache, out, a.smartdoc)
-            (out / ".done_smartdoc").touch()
+    stamp, smartdoc = out / ".done_smartdoc", None
+    sig = {"val": a.smartdoc, "train": a.smartdoc_train, "val_bgs": a.real_val_bgs, "seed": a.seed}
+    if not a.no_download and a.smartdoc:
+        old = json.loads(stamp.read_text()) if stamp.exists() and stamp.read_text().startswith("{") else {}
+        if old.get("sig") == sig:
+            smartdoc = old["split"]
+        else:
+            def drop():  # frames of an older or half-finished split
+                for f in [*out.glob("*/train/train_smartdoc_*"), *out.glob("*/val_real/smartdoc_*")]:
+                    f.unlink()
+            try:
+                print("source: smartdoc (split by background)", flush=True)
+                drop()
+                smartdoc = build_smartdoc(cache, out, a.smartdoc, a.smartdoc_train, set(a.real_val_bgs.split(",")), a.seed)
+                stamp.write_text(json.dumps({"sig": sig, "split": smartdoc}))
+            except Exception as e:
+                drop()
+                if isinstance(e, AssertionError):
+                    raise  # wrong background names: fail loudly rather than train without real photos
+                print(f"  WARNING: SmartDoc unavailable ({e}); val_real will only hold your own photos", flush=True)
+        if smartdoc:
             used.append("smartdoc")
-        except Exception as e:
-            print(f"  WARNING: SmartDoc unavailable ({e}); val_real will only hold your own photos", flush=True)
-    elif (out / ".done_smartdoc").exists():
-        used.append("smartdoc")
+            print(f"smartdoc: {smartdoc}")
     if a.own_photos:
-        real += build_own(out, a.own_photos)
+        build_own(out, a.own_photos)
 
     base = {"path": str(out), "names": {0: "document"}, "kpt_shape": [4, 3], "flip_idx": [1, 0, 3, 2],
             "kpt_names": {0: ["top_left", "top_right", "bottom_right", "bottom_left"]}, "kpt_oks_sigmas": [0.025] * 4}
@@ -694,7 +757,8 @@ def main():
     yaml.safe_dump({**base, "train": "images/train", "val": "images/val"}, open(out / "data.yaml", "w"), sort_keys=False)
     if (out / "images" / "val_real").exists() and any((out / "images" / "val_real").iterdir()):
         yaml.safe_dump({**base, "train": "images/train", "val": "images/val_real"}, open(out / "data_real.yaml", "w"), sort_keys=False)
-    (out / "sources.json").write_text(json.dumps({"used": used, "licences": {k: LICENCES[k] for k in used if k in LICENCES}}, indent=2))
+    (out / "sources.json").write_text(json.dumps({"used": used, "smartdoc_split": smartdoc,
+                                                  "licences": {k: LICENCES[k] for k in used if k in LICENCES}}, indent=2))
 
     for split in ("train", "val", "val_real"):
         if (out / "labels" / split).exists():

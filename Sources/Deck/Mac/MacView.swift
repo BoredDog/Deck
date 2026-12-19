@@ -76,7 +76,9 @@ private struct MonitorView: View {
                         TileLabel(text: b.charging ? "Battery · charging" : "Battery")
                         BigNumber(text: percent(b.level))
                         Bar4(value: b.level, color: accent.accent)
-                        Text("health \(percent(b.health)) · \(b.cycles) cycles").font(F.mono(11)).foregroundStyle(C.text2)
+                        // Apple's figure, so it matches System Settings; the raw measurement is in the tooltip.
+                        Text("health \(percent(m.appleHealth ?? b.health)) · \(b.cycles) cycles").font(F.mono(11)).foregroundStyle(C.text2)
+                            .help(b.design > 0 ? "Measured now: \(percent(b.health)) of the \(b.design.formatted()) mAh design · Apple's figure is smoothed over time" : "")
                     }
                 }
             }

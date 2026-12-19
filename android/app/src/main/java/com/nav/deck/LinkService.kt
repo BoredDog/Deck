@@ -121,7 +121,7 @@ class LinkService : Service() {
 
     companion object {
         private const val TAG = "LinkService"
-        private const val CHANNEL = "link"
+        const val CHANNEL = "link"
         private const val ID = 8
 
         /** Only from the foreground (an open activity): Android refuses a start from the background, and then Deck syncs when opened. */

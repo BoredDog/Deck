@@ -62,6 +62,25 @@ enum QuickAdd {
     /// "remind me to call mum at 5" or "call mum at 5, remind me": a reminder, not an event (the phone's QuickParse.kt too).
     private static let remindMe = try! NSRegularExpression(pattern: #"\bremind\s+me(\s+to)?\b"#, options: .caseInsensitive)
     typealias Parsed = (title: String, date: Date?, hasTime: Bool, minutes: Int)
+    /// "22nd", "on the 3rd": a day of the month with no month, which NSDataDetector misses (the phone's QuickParse.kt too).
+    private static let ordinal = try! NSRegularExpression(
+        pattern: #"\b(?:(?:on|by|due)\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))"#,
+        options: .caseInsensitive)
+    private static let monthBefore = try! NSRegularExpression(
+        pattern: #"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*$"#, options: .caseInsensitive)
+
+    /// The next `day` of a month from `now`: this month if it hasn't passed, else the next month that has that day.
+    static func dayOfMonth(_ day: Int, from now: Date, cal: Calendar = .current) -> Date? {
+        guard (1...31).contains(day) else { return nil }
+        let today = cal.component(.day, from: now)
+        var month = cal.dateInterval(of: .month, for: now)!.start
+        if day < today { month = cal.date(byAdding: .month, value: 1, to: month)! }
+        for _ in 0..<12 {
+            if cal.range(of: .day, in: .month, for: month)!.contains(day) { return cal.date(byAdding: .day, value: day - 1, to: month) }
+            month = cal.date(byAdding: .month, value: 1, to: month)!
+        }
+        return nil
+    }
 
     // Date and time words a typo can still reach, the same list as the phone. Left out because a real word sits one letter away:
     // noon (soon), next (text), this (thus), march (match), june (jane), july (jury), and every word under 4 letters.
@@ -135,12 +154,25 @@ enum QuickAdd {
                 : group(3).flatMap(Double.init).map { group(4)!.lowercased().hasPrefix("h") ? Int($0 * 60) : Int($0) } ?? 60
             if n > 0 { minutes = n; text = text.replacingCharacters(in: r, with: " ").trimmingCharacters(in: .whitespaces) }
         }
+        let cal = Calendar.current
+        var day: Date?
+        if let m = ordinal.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), let r = Range(m.range, in: text),
+           let n = Range(m.range(at: 1), in: text).flatMap({ Int(text[$0]) }),
+           monthBefore.firstMatch(in: text, range: NSRange(text.startIndex..<r.lowerBound, in: text)) == nil,
+           let d = dayOfMonth(n, from: now, cal: cal) {
+            day = d
+            text = text.replacingCharacters(in: r, with: " ")
+        }
         guard let det = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue),
               let m = det.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              var date = m.date, let r = Range(m.range, in: text) else { return (title(text), nil, false, minutes) }
+              var date = m.date, let r = Range(m.range, in: text) else { return (title(text), day, false, minutes) }
         let phrase = String(text[r])
         let hasTime = timeWords.firstMatch(in: phrase, range: NSRange(phrase.startIndex..., in: phrase)) != nil
-        let cal = Calendar.current
+        if let day {   // the ordinal's day, with the time the detector found (if any)
+            let t = cal.dateComponents([.hour, .minute], from: date)
+            let at = hasTime ? cal.date(bySettingHour: t.hour ?? 0, minute: t.minute ?? 0, second: 0, of: day)! : day
+            return (title(text.replacingCharacters(in: r, with: " ")), at, hasTime, minutes)
+        }
         if m.duration > 0 { date += m.duration }   // "due next Monday" comes back as a range ending on Monday
         if hasTime {
             if date < now, now.timeIntervalSince(date) < 86_400 { date = cal.date(byAdding: .day, value: 1, to: date)! }
@@ -243,6 +275,11 @@ enum Days {
         // Once a minute: refresh and announce events starting within 10 minutes and tasks coming due.
         ticker = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
             Task { @MainActor in await Planner.shared.refresh(); Planner.shared.announce(); Deadlines.announce() }
+        }
+        // EventKit only shows what macOS last fetched from Outlook/Exchange. Every 5 min ask it to fetch again, so an event
+        // deleted in Outlook leaves Deck (and the phone's copy of the Mac's events) without waiting for Calendar's schedule.
+        Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
+            Task { @MainActor in Planner.shared.store.refreshSourcesIfNecessary() }
         }
     }
 

@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.OutputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -63,13 +64,49 @@ object ScanPlan {
     fun pages(n: Int) = if (n == 1) "1 page" else "$n pages"
 }
 
+/**
+ * A PDF of JPEG pages, each embedded as-is (DCT), so the PDF is about the size of the JPEGs. Android's PdfDocument
+ * stores pictures losslessly, which makes a phone-photo PDF many times bigger. Each page is A4 (portrait, or landscape
+ * for a wide picture) with the picture fitted and centred. No Android here, so it runs in JVM tests.
+ */
+object JpegPdf {
+    fun write(out: OutputStream, pages: List<File>, size: (File) -> Pair<Int, Int>) {
+        var pos = 0L
+        val offsets = mutableListOf<Long>()
+        fun put(b: ByteArray) { out.write(b); pos += b.size }
+        fun put(s: String) = put(s.toByteArray(Charsets.ISO_8859_1))
+        fun obj(body: String) { offsets += pos; put("${offsets.size} 0 obj\n$body\nendobj\n") }
+        put("%PDF-1.4\n%\u00e2\u00e3\u00cf\u00d3\n")
+        obj("<< /Type /Catalog /Pages 2 0 R >>")
+        obj("<< /Type /Pages /Kids [${pages.indices.joinToString(" ") { "${3 + it * 3} 0 R" }}] /Count ${pages.size} >>")
+        pages.forEachIndexed { i, f ->
+            val (w, h) = size(f)
+            val (pw, ph) = if (w > h) 842 to 595 else 595 to 842
+            val s = minOf(pw.toDouble() / w, ph.toDouble() / h)
+            val draw = "q %.2f 0 0 %.2f %.2f %.2f cm /Im Do Q".format(Locale.ROOT, w * s, h * s, (pw - w * s) / 2, (ph - h * s) / 2)
+            val n = 3 + i * 3
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $pw $ph] /Resources << /XObject << /Im ${n + 2} 0 R >> >> /Contents ${n + 1} 0 R >>")
+            obj("<< /Length ${draw.length} >>\nstream\n$draw\nendstream")
+            val jpeg = f.readBytes()
+            offsets += pos
+            put("${n + 2} 0 obj\n<< /Type /XObject /Subtype /Image /Width $w /Height $h /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.size} >>\nstream\n")
+            put(jpeg)
+            put("\nendstream\nendobj\n")
+        }
+        val xref = pos
+        put("xref\n0 ${offsets.size + 1}\n0000000000 65535 f \n")
+        offsets.forEach { put("%010d 00000 n \n".format(Locale.ROOT, it)) }
+        put("trailer\n<< /Size ${offsets.size + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+    }
+}
+
 /** One saved scan: filesDir/scans/<ms>/scan.pdf, page-01.jpg…, text.txt once read, name.txt once renamed. */
 class Scan(val id: String, val dir: File, val name: String, val pages: List<File>) {
     val pdf get() = File(dir, "scan.pdf")
     val text get() = File(dir, "text.txt")
 }
 
-/** Document scans: Google Play services' scanner for the pages and PDF, its text recognition for the words. All on the phone. */
+/** Document scans: Deck's own camera (ScanCamera) or Google Play services' scanner for the pages, Play services' text recognition for the words. All on the phone. */
 object Scans {
     const val NOT_READY = "Google Play services is getting the scanner ready — try again in a moment"
     private const val TEXT_NOT_READY = "Google Play services is getting text reading ready — try again in a moment"
@@ -114,16 +151,35 @@ object Scans {
     private fun changed() = main.post { version++ }
 
     /** Copies the scanner's result in now (its files are temporary), keeps the newest 50. Blocking. Returns the new scan's id. */
-    fun add(c: Context, r: GmsDocumentScanningResult): String {
+    fun add(c: Context, r: GmsDocumentScanningResult): String = commit(c) { tmp ->
+        fun copy(uri: Uri, to: File) = c.contentResolver.openInputStream(uri)!!.use { i -> to.outputStream().use { i.copyTo(it) } }
+        r.pages.orEmpty().forEachIndexed { i, p -> copy(p.imageUri, File(tmp, page(i))) }
+        copy(r.pdf!!.uri, File(tmp, "scan.pdf"))
+    }
+
+    /** Deck's own scanner's pages (JPEGs, in order) as a new scan, with a PDF of them. Blocking. Returns the new scan's id. */
+    fun addPages(c: Context, pages: List<File>): String = commit(c) { tmp ->
+        pages.forEachIndexed { i, f -> f.copyTo(File(tmp, page(i))) }
+        File(tmp, "scan.pdf").outputStream().buffered().use { out ->
+            JpegPdf.write(out, pages) { f ->
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.path, o)
+                o.outWidth to o.outHeight
+            }
+        }
+    }
+
+    private fun page(i: Int) = "page-%02d.jpg".format(Locale.ROOT, i + 1)
+
+    /** Fills a new scan folder, which appears whole or not at all; keeps the newest 50. */
+    private fun commit(c: Context, fill: (File) -> Unit): String {
         val root = root(c).apply { mkdirs() }
         root.listFiles { f -> f.name.startsWith(".new-") }?.forEach { it.deleteRecursively() } // left by a crash mid-copy
         var t = System.currentTimeMillis()
         while (File(root, "$t").exists()) t++
         val tmp = File(root, ".new-$t").apply { mkdirs() }
         try {
-            fun copy(uri: Uri, to: File) = c.contentResolver.openInputStream(uri)!!.use { i -> to.outputStream().use { i.copyTo(it) } }
-            r.pages.orEmpty().forEachIndexed { i, p -> copy(p.imageUri, File(tmp, "page-%02d.jpg".format(Locale.ROOT, i + 1))) }
-            copy(r.pdf!!.uri, File(tmp, "scan.pdf"))
+            fill(tmp)
             check(tmp.renameTo(File(root, "$t")))
         } catch (e: Exception) { tmp.deleteRecursively(); throw e }
         ScanPlan.prune(root.list().orEmpty().toList()).forEach { File(root, it).deleteRecursively() }

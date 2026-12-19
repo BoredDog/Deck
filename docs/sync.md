@@ -46,11 +46,33 @@ Companion messages (stages 2 and 3). Every one is a normal sealed message in the
 | `sms.send` | mac → phone | `to` (address), `body`, `id` | The phone sends it with `SmsManager` (multipart if long), then posts a fresh `sms.threads`. On failure it posts `notify.post` with app `com.nav.deck`, title "Text not sent". |
 | `share` | both | `kind`: `text` / `url` / `file`; `text` (for text/url); `name`, `mime`, `data` (base64) for files, raw file at most 6,000,000 bytes | Mac: url → Inbox note line + notification that opens it; text → clipboard + notification; file → written to a hidden temporary name in ~/Downloads, quarantined, then moved to its unique final name (same name rules as backups) + notification that reveals it. Phone: url → notification that opens it; text → clipboard + notification; file → Downloads via MediaStore + notification that opens it. |
 | `clipboard` | both | `text` | Sets the clipboard there and shows a quiet notification "Clipboard from …". |
-| `media` (in snapshot) | mac → phone | snapshot field `media`: `{"title","artist","app","playing":bool,"volume":0–100}` or null | Phone's Mac tab shows a Now playing card. Null unless Deck's Now playing reader is already running on the Mac (the Music tile or Home has been shown): linking alone doesn't start it. |
+| `media` (in snapshot) | mac → phone | snapshot field `media`: `{"title","artist","app","playing":bool,"volume":0–100}` or null | The phone's More › Your Mac shows a Now playing card. Null unless Deck's Now playing reader is already running on the Mac (the Music tile or Home has been shown): linking alone doesn't start it. |
 | `media.*` ops | phone → mac | ops `media.toggle`, `media.next`, `media.previous`, `media.volume` (`value` 0–100) | `NowPlaying` toggle/next/previous; system output volume. A fresh snapshot follows (the 1 s debounce). |
 | `ring` | mac → phone | none | The phone plays its alarm sound at full alarm volume with a full-screen-intent notification "Your Mac is looking for this phone" and a Stop button, until stopped or 60 s. |
+| `notify.dismiss` | mac → phone | `key`, or `keys` (a list) | A phone notification was dismissed on the Mac (its banner closed, or the Phone page's list cleared). The phone cancels it through its notification listener, and doesn't send `notify.remove` back for it. |
+| `notes` | mac → phone | `notes`: see "Notes" below. Posted with slot `notes` | Replaces the phone's copy of the notes. |
 
 Size: the server takes 8 MiB per message, so the raw file limit is 6,000,000 bytes (base64 + encryption overhead). Bigger files get a plain "Too big to send (max 6 MB)" message on the sending side.
+
+## Notes
+
+The phone sees and edits every plain (not private) note in the Mac's Deck Notes folder. Private notes never leave the Mac.
+
+```json
+{"type":"notes", "notes":[ {"id":"Plan.md", "folder":"", "title":"Plan", "body":"…", "modified":1794907800000} ]}
+```
+- `id`: the file's path relative to Deck Notes (today always a file name; `folder` is its folder, "" for the top). `modified` is the file's modification time in ms.
+- Newest first. A body over 100,000 UTF-8 bytes is cut (never mid-character) and the note gets `"truncated":true`; the phone shows it read-only. If the whole message would pass 6,000,000 bytes, the oldest notes' bodies are emptied (and marked truncated) until it fits.
+- The Mac posts it about 1 s after it (re)connects, after every phone message, and after a note changes on the Mac, folded like the snapshot. It skips the post when the notes are the same as in the last post that reached the mailbox, except after it applied a note op: then it always posts, as only a `notes` message clears the phone's pending edit.
+
+Note ops (phone → Mac, in `ops`):
+
+| type | fields | Mac does |
+|---|---|---|
+| `note.save` | `noteId` (an `id`, or null for a note made on the phone), `local` (the phone's own id for a new note, else null), `folder`, `title`, `body`, `base` (the note's `modified` when the phone started editing; 0 for a new one) | Writes the body. If the note changed on the Mac since `base` (and not by the phone's own last save), the Mac's version is kept and the phone's is saved as a new note "<title> (from phone)". A new title renames the file (never the Inbox). A `local` id is remembered, so later saves of that note find the file it became. |
+| `note.delete` | `noteId`, `local`, `base` | Moves the note to the Trash. Ignored if it changed on the Mac since `base`, and never for the Inbox. |
+
+The phone draws its unconfirmed saves and deletes on top of the last `notes` message, and drops a sent note op only when a `notes` message newer than its send time arrives (a snapshot doesn't drop it). An unsent save of the same note is replaced by the next one, so typing doesn't queue a version per second. Deleting offers Undo for 5 s: before the op is sent it is simply taken back; after, the phone saves the note again as a new note.
 
 ## Mailbox server API
 
@@ -106,12 +128,15 @@ A deadline's `key` is its `sourceUID` when it has one, otherwise `"<title>|<due 
                    "due": 1794907800000, "kind": "assignment", "progress": "inProgress" } ],
   "inbox": [ "- 16 Nov 2026 at 15:20  call mum" ],
   "focus": { "running": true, "paused": false, "phase": "focus", "endsAt": 1794909300000,
-             "remaining": 1500, "todayMinutes": 50, "streak": 4 }
+             "remaining": 1500, "todayMinutes": 50, "streak": 4 },
+  "events": [ { "title": "Standup", "start": 1794907800000, "end": 1794909600000, "allDay": false,
+                "calendar": "Work", "color": "#1BADF8" } ]
 }
 ```
 - `tasks`: incomplete reminders, at most 50. Those due by the end of the next 7 days come first, then undated ones.
 - `deadlines`: every deadline not done and due within the next 60 days, plus ones done or due in the last 7 days (so the phone's Done list has them). `courseName` is `CourseNames.name(course)`.
 - `inbox`: the last 5 non-empty lines of the Inbox note.
+- `events`: the Mac's calendar events from now to the end of tomorrow (every calendar, cancelled ones left out), at most 40, oldest first: `{"title","start","end" (ms),"allDay","calendar" (its name),"color" ("#RRGGBB" or "")}`. Read live from EventKit for each snapshot; the Mac asks macOS to refetch its calendar accounts every 5 min. The phone merges them into Today with its own calendars, dropping a Mac event when a phone event has the same title (trimmed, any case) and starts within 2 min of it.
 - `focus`: `endsAt` is null when the timer isn't running or is paused. `remaining` is in seconds. The phone ignores `endsAt` (it is on the Mac's clock) and counts `remaining` down from when the snapshot arrived.
 
 ## Mac behaviour
@@ -126,8 +151,11 @@ A deadline's `key` is its `sourceUID` when it has one, otherwise `"<title>|<due 
 - Changes made on the phone become ops in a local queue file. About 1 s after a change, the phone posts every unsent op as one `ops` message to `mac`. A `200` marks them sent (with the send time); otherwise they stay unsent and are resent later (the Mac skips repeats). Sent ops stay drawn on top of the snapshot until one arrives whose `at` is newer than their send time, so a ticked task doesn't flicker back.
 - It also sends an `ops` message, empty if nothing is queued, when it links, when Deck opens or comes back to the front, from **Update now**, and every 5 min from the service. The Mac's answer is the snapshot.
 - **Staying connected:** while linked, a foreground service (type `remoteMessaging`, a silent low-importance "Connected to your Mac" notification) long-polls `…/phone?after=0&wait=50`, with a 1 s pause between polls. It applies the newest snapshot, then `DELETE`s up to the highest id it read; like the Mac it keeps no cursor and drops repeats by message id. It backs off on errors like the Mac does (5 s doubling to 5 min); a failed `DELETE` counts as an error. Linking, a new network and a failed send cut the poll (or the backoff wait) short so the next one starts at once.
-- The Mac tab says "Waiting for your Mac" until the first message from the Mac arrives, then "<Mac name> · updated <time> ago", or the problem when the last request failed.
+- More › Your Mac says "Waiting for your Mac" until the first message from the Mac arrives, then "Updated <time> ago" under the Mac's name, or the problem when the last request failed.
 - If Android stops that service, the phone still sends and fetches every 15 min through WorkManager (network required), and the service comes back when Deck is opened.
+- **Reminders:** the Reminders tab shows the snapshot's tasks as Overdue (a time that passed, or a day before today), Today, Upcoming and No date. Ticking one queues `task.done` about 4 s later, so Undo can take it back first. Quick add (Today) and the Reminders field read the line with the same parser; a line with "remind me (to)" becomes `task.add` while linked (the phrase is dropped from the title), otherwise a calendar event. Deck on the Mac does the same: "remind me" in its quick add makes an Apple Reminder.
+- **Reminder alerts:** after every snapshot the phone sets an exact alarm (USE_EXACT_ALARM) for each reminder with a time still to come and cancels the alarms of ones that are gone, done or moved. The notification ("Due 14:00") has a Done button that queues `task.done`. It isn't shown if the reminder is no longer in the phone's view by then. Alarms are set again from the next snapshot after a reboot.
+- **Keeping the link running:** after linking, the phone asks Android to stop optimising Deck's battery use. More › Your Mac shows a "Keep Deck connected" row while it still is, leading to the OxygenOS steps.
 - When linked, deadlines come from the Mac, including Moodle, custom deadlines and course names. The phone writes them into its own on-phone deadlines calendar for alerts (1 day and 2 h before). Its own Moodle connect is hidden, because the Mac already fetches Moodle.
 
 ## Test vectors (all three sides must match)

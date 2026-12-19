@@ -13,4 +13,17 @@
     <style name="Deck.Clear" parent="android:Theme.Translucent.NoTitleBar">
         <item name="android:windowAnimationStyle">@null</item>
     </style>
+
+    <!-- A line in the home-screen widget. -->
+    <style name="WidgetLine">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:paddingTop">3dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:fontFamily">@font/mono_regular</item>
+        <item name="android:textColor">@color/widget_text</item>
+    </style>
 </resources>

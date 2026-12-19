@@ -125,7 +125,7 @@ final class LinkTests: XCTestCase {
                                  focus: .init(running: true, paused: false, rest: false, remaining: 1500),
                                  sessions: [(at, 25), (at - 60, 25), (cal.date(byAdding: .day, value: -1, to: at)!, 25)])
         let json = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: snap)) as! [String: Any]
-        XCTAssertEqual(Set(json.keys), ["at", "mac", "tasks", "deadlines", "inbox", "focus", "media"])
+        XCTAssertEqual(Set(json.keys), ["at", "mac", "tasks", "deadlines", "inbox", "focus", "media", "events"])
         XCTAssertEqual(json["at"] as? Int64, 1_794_907_800_000)
 
         let t = json["tasks"] as! [[String: Any]]

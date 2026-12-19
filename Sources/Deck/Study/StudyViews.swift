@@ -9,6 +9,7 @@ struct DeadlinesTile: View {
     @Query(filter: #Predicate<Deadline> { !$0.done }, sort: \Deadline.due) private var open: [Deadline]
     @Query(filter: #Predicate<Deadline> { $0.done }, sort: \Deadline.due, order: .reverse) private var finished: [Deadline]
     @State private var showDone = false
+    @State private var showMissed = false
     @State private var naming: String?
     @State private var drafts: [String: String] = [:]
     @State private var namesVersion = 0   // bumps after naming a course so the list redraws
@@ -27,6 +28,7 @@ struct DeadlinesTile: View {
     @State private var moodleForm = false
     @State private var moodleLink = ""
     @State private var askRemove = false
+    @State private var namesOpen = false
 
     var body: some View {
         Tile {
@@ -63,10 +65,37 @@ struct DeadlinesTile: View {
             if open.isEmpty {
                 EmptyState(text: "No deadlines yet. Type one above, like Essay for History next Monday. Deck reminds you a day and 2 hours before.")
             }
+            // Past by more than a day: out of the way under "Missed", so old ones don't pile up as "late" one by one.
+            let cutoff = Date.now - 86_400
+            let current = open.filter { $0.due >= cutoff }
+            let missed = open.filter { $0.due < cutoff }
             // Only the list scrolls, so the tile can share Plan's right column with Tasks.
+            // shortcut: ~52 pt per row as the minimum height, so several show at once; measure rows if they grow.
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(Array(open.enumerated()), id: \.element.id) { i, d in row(d, divider: i < open.count - 1) }
+                    ForEach(Array(current.enumerated()), id: \.element.id) { i, d in row(d, divider: i < current.count - 1) }
+                    if !missed.isEmpty {
+                        HStack(spacing: 6) {
+                            Button { withAnimation(.easeInOut(duration: 0.2)) { showMissed.toggle() } } label: {
+                                HStack(spacing: 6) {
+                                    Text("Missed (\(missed.count))").font(F.label).foregroundStyle(C.text2)
+                                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(C.muted)
+                                        .rotationEffect(.degrees(showMissed ? 180 : 0))
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(showMissed ? "Hide missed deadlines" : "Show missed deadlines")
+                            Spacer()
+                            Button("Clear all") { missed.forEach { $0.done = true }; try? context.save() }
+                                .buttonStyle(.plain).font(F.label).foregroundStyle(C.muted)
+                                .help("Mark every missed deadline as done")
+                        }
+                        .padding(.vertical, 6)
+                        if showMissed {
+                            ForEach(Array(missed.enumerated()), id: \.element.id) { i, d in row(d, divider: i < missed.count - 1) }
+                        }
+                    }
                     if !finished.isEmpty {
                         Button { withAnimation(.easeInOut(duration: 0.2)) { showDone.toggle() } } label: {
                             HStack(spacing: 6) {
@@ -86,6 +115,7 @@ struct DeadlinesTile: View {
                     }
                 }
             }
+            .frame(minHeight: CGFloat(min(current.count + (missed.isEmpty ? 0 : 1), 5)) * 52)
         }
     }
 
@@ -95,9 +125,17 @@ struct DeadlinesTile: View {
         let codes = Set((open + finished).filter { $0.source == Moodle.source && !$0.course.isEmpty && !CourseNames.hasName($0.course) }.map(\.course)).sorted()
         if !codes.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Moodle only sends course codes. Name them once and Deck uses the names everywhere.")
-                    .font(F.label).foregroundStyle(C.text2).fixedSize(horizontal: false, vertical: true)
-                ForEach(codes, id: \.self) { code in
+                Button { namesOpen.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Text("\(codes.count) course code\(codes.count == 1 ? "" : "s") need\(codes.count == 1 ? "s" : "") names")
+                        Image(systemName: "chevron.right").rotationEffect(.degrees(namesOpen ? 90 : 0))
+                        Spacer()
+                    }
+                    .font(F.label).foregroundStyle(C.text2).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Moodle only sends course codes. Name them once and Deck uses the names everywhere.")
+                if namesOpen { ForEach(codes, id: \.self) { code in
                     HStack(spacing: 8) {
                         Text(code).font(F.mono(11)).foregroundStyle(C.text2).frame(width: 90, alignment: .leading)
                         TextField("Course name", text: Binding(get: { drafts[code, default: ""] }, set: { drafts[code] = $0 }))
@@ -105,7 +143,7 @@ struct DeadlinesTile: View {
                         Button("Save") { nameCourse(code) }.buttonStyle(.pill)
                             .disabled(drafts[code, default: ""].trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                }
+                } }
             }
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 10).fill(accent.surface))

@@ -23,17 +23,17 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    // The scanner's model is memory-mapped straight from the APK, so it must be stored uncompressed.
+    androidResources { noCompress += "tflite" }
 }
 
 // AndroidX, MediaPipe for Smart polish (on-device, no network), and Google Play services' document scanner and text
 // recognition for Scan (thin clients: the code and models live in Play services, not the APK). No Material, no analytics.
 //
-// ML Kit brings Google's datatransport, which sends anonymous usage logs to Google. transport-backend-cct is the part that
-// uploads them (its manifest entry registers the only backend), so without it the logs have nowhere to go. The rest
-// (transport-api/-runtime, firebase-components/-encoders) stays: ML Kit's classes call it directly, and dropping it would
-// crash at runtime. What the Play services scanner process itself sends is outside the APK. Runtime behaviour must be
-// checked on the phone (e.g. a scan with `adb logcat | grep -i transport` showing no upload).
-configurations.all { exclude(group = "com.google.android.datatransport", module = "transport-backend-cct") }
+// ML Kit's Google scanner and text reading need Google's datatransport uploader (transport-backend-cct): excluding it
+// crashed the app with NoClassDefFoundError CCTDestination when opening Google's scanner (2026-12-19). It sends
+// anonymous ML Kit usage counts to Google, not images or text.
+// shortcut: kept for reliability; to drop it, every ML Kit call must first be proven not to touch CCTDestination.
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
@@ -44,6 +44,15 @@ dependencies {
     implementation("com.google.mediapipe:tasks-genai:0.10.35")
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
+    // Scans the Mac's link code in Play services' own camera screen, so Deck needs no camera permission for it.
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // Deck's own scanner: CameraX for the camera, LiteRT from Play services (runtime and GPU delegate live there, not in
+    // the APK) for the page-corner model in assets/.
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
+    implementation("com.google.android.gms:play-services-tflite-java:16.4.0")
+    implementation("com.google.android.gms:play-services-tflite-gpu:16.4.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

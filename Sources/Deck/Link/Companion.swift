@@ -49,7 +49,11 @@ import UserNotifications
         let from = phone?.name ?? "your phone"
         switch type {
         case "ops":
-            if let p = f.phone, p != phone { phone = p; save() }
+            if let p = f.phone, p != phone {
+                if Self.lowBattery(old: phone, new: p) { Island.shared.post(IslandAlert(kind: .battery, title: "\(p.name) battery low", body: "\(p.battery)%")) }
+                phone = p
+                save()
+            }
         case "notify.post":
             guard let key = f.key else { return }
             let n = Note(id: key, app: f.appName ?? f.app ?? "Phone", title: f.title ?? "", text: f.text ?? "",
@@ -69,6 +73,7 @@ import UserNotifications
             for (chat, m) in alerts {
                 post(id: "sms-" + m.id, title: chat.title, body: m.body, info: ["sms": chat.address, "phone": true],
                      sound: true, category: Self.smsCategory)
+                Island.shared.post(IslandAlert(kind: .text, title: chat.title, body: m.body, address: chat.address))
             }
             chats = kept
             save()
@@ -78,9 +83,11 @@ import UserNotifications
             case "url":
                 NoteFiles.appendToInbox(text)
                 post(title: "Link from \(from)", body: text, info: Self.webURL(text).map { ["url": $0.absoluteString] } ?? [:])
+                Island.shared.post(IslandAlert(kind: .received, title: "Link from \(from)", body: text))
             case "text":
                 copy(text)
                 post(title: "Text from \(from)", body: "Copied to your clipboard: " + text)
+                Island.shared.post(IslandAlert(kind: .received, title: "Text from \(from) copied", body: text))
             case "file":
                 guard let data = f.data.flatMap({ Data(base64Encoded: $0) }) else { return }
                 let fm = FileManager.default, folder = fm.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
@@ -95,6 +102,7 @@ import UserNotifications
                     try temp.setResourceValues(q)
                     let url = try fm.finish(temp, in: folder, name: name.deletingPathExtension, ext: name.pathExtension)
                     post(title: "File from \(from)", body: url.lastPathComponent + " is in Downloads", info: ["reveal": url.path])
+                    Island.shared.post(IslandAlert(kind: .received, title: "File from \(from)", body: url.lastPathComponent))
                 } catch {
                     try? fm.removeItem(at: temp)
                     post(title: "Couldn't save a file from \(from)", body: name as String)
@@ -105,6 +113,7 @@ import UserNotifications
             guard let text = f.text else { return }
             copy(text)
             post(title: "Clipboard from \(from)", body: text)
+            Island.shared.post(IslandAlert(kind: .received, title: "Clipboard from \(from)", body: text))
         default: break
         }
     }
@@ -203,6 +212,7 @@ import UserNotifications
         for n in Self.banners(pending, now: .now) {
             post(id: n.id, title: n.title.isEmpty ? n.app : "\(n.app): \(n.title)", body: n.text, info: ["phone": true], sound: true,
                  category: Self.phoneCategory)
+            Island.shared.post(IslandAlert(kind: .phone, title: n.title.isEmpty ? n.app : "\(n.app) · \(n.title)", body: n.text))
         }
         pending = []
     }
@@ -223,6 +233,16 @@ import UserNotifications
     }
 
     nonisolated static func tooBig(_ bytes: Int) -> Bool { bytes > maxFile }
+
+    /// True when the phone just dropped to 20 % or less and isn't charging.
+    nonisolated static func lowBattery(old: Phone?, new: Phone) -> Bool {
+        new.battery <= 20 && !new.charging && (old.map { $0.battery > 20 || $0.charging } ?? true)
+    }
+
+    /// The newest text the phone received, for the menu bar panel and the Island.
+    nonisolated static func latestText(_ chats: [Chat]?) -> (Chat, Sms)? {
+        (chats ?? []).flatMap { c in c.messages.filter { !$0.out }.map { (c, $0) } }.max { $0.1.at < $1.1.at }
+    }
 
     /// A lone http(s) link, else nil (then it's plain text).
     nonisolated static func webURL(_ text: String) -> URL? {

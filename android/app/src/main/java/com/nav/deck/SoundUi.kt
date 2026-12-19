@@ -37,7 +37,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -78,7 +77,7 @@ import kotlin.math.roundToInt
 private class SoundState(val s: TunerSettings, val device: OutputDevice, val running: Boolean, val sessions: List<SessionInfo>) {
     val profile = s.profileFor(device)
     val params = s.paramsFor(device)
-    val preset = s.presetById(profile.presetId)
+    val preset = s.presetFor(profile)
     val on = s.enabled && running
 }
 
@@ -103,7 +102,7 @@ private fun presetLine(st: SoundState): String {
     return (st.preset?.name ?: "Custom") + boost
 }
 
-/** The Sound tab: on/off for this device, the curve, presets, levels, apps and devices; setup and diagnostics one tap deeper. */
+/** Sound, under More: on/off for this device, the curve, presets, levels, apps and devices; setup and diagnostics one tap deeper. */
 @Composable
 fun SoundTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Unit) {
     when (page) {
@@ -126,8 +125,8 @@ fun SoundTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Un
     }
     val loud = st.params.boostDb > EqBands.BOOST_WARNING_DB
 
-    TabScreen("Sound", status, statusColor) {
-        Section(footer = if (!st.on && st.s.profiles.isEmpty()) "An equalizer and volume boost for music apps." else null) {
+    PushedScreen("Sound", back) {
+        Section(footer = if (!st.on && st.s.profiles.isEmpty()) "An equalizer and volume boost for music apps." else status, footerColor = statusColor) {
             ToggleRow(st.device.name, presetLine(st), st.on) { setOn(ctx, !st.on) }
         }
         if (st.s.enabled) NotificationSection(resumes, firstTime = true)
@@ -205,7 +204,7 @@ private fun Apps(st: SoundState) {
             val (color, note) = when {
                 s.error != null -> C.warn to "Failed"
                 !s.hasControl -> C.text2 to "No control"
-                else -> C.green to null
+                else -> C.live to null
             }
             ListRow(s.appLabel, value = note, valueColor = color, titleLines = 1, leading = { Dot(color) })
         }
@@ -220,7 +219,7 @@ private fun Devices(st: SoundState) {
         ListRow(st.device.name, subtitle = "Connected · " + line(st.preset?.name, st.params.boostDb))
         for (p in st.s.profiles.values.sortedBy { it.deviceName.lowercase() }.filter { it.deviceKey != st.device.key }) {
             ListRow(
-                p.deviceName, subtitle = line(st.s.presetById(p.presetId)?.name, p.boostDb),
+                p.deviceName, subtitle = line(st.s.presetFor(p)?.name, p.boostDb),
                 trailing = { TextButton("Forget", C.red) { AppGraph.settings(ctx).forgetProfile(p.deviceKey) } },
             )
         }
@@ -230,12 +229,12 @@ private fun Devices(st: SoundState) {
 // MARK: keep running (OxygenOS) and diagnostics, one tap deeper
 
 @Composable
-private fun KeepRunningPage(resumes: Int, back: () -> Unit) {
+fun KeepRunningPage(resumes: Int, back: () -> Unit) {
     val ctx = LocalContext.current
     val batteryOk = remember(resumes) { ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName) }
     PushedScreen("Keep running", back) {
         NotificationSection(resumes, firstTime = false)
-        Section("Battery", if (batteryOk) null else "Battery saving is on, so OxygenOS may stop the equalizer in the background.", C.warn) {
+        Section("Battery", if (batteryOk) null else "Battery saving is on, so OxygenOS may stop Deck's Mac connection and equalizer in the background.", C.warn) {
             if (batteryOk) ListRow("Background use", value = "Allowed")
             else ActionRow("Allow background use") { requestBatteryExemption(ctx) }
         }
@@ -246,7 +245,7 @@ private fun KeepRunningPage(resumes: Int, back: () -> Unit) {
             GreyRow("Open Recents, tap ⋮ on Deck's card (or long-press it), then Lock.", C.text)
         }
         Section("After a restart") {
-            GreyRow("Open Deck once. Android won't start the equalizer by itself.", C.text)
+            GreyRow("Open Deck once. Android won't start the equalizer or the Mac connection by itself.", C.text)
         }
         Section("Quick Settings") {
             GreyRow("Add the Deck EQ tile to turn it on and off from anywhere.", C.text)
@@ -270,7 +269,7 @@ private fun DiagnosticsPage(back: () -> Unit) {
             selfTest?.let {
                 ListRow(
                     if (it.passed) "Passed" else "Failed", subtitle = it.details, value = clock(it.time),
-                    titleColor = if (it.passed) C.green else C.warn, titleLines = 1,
+                    titleColor = if (it.passed) C.text else C.warn, titleLines = 1,
                 )
             }
         }
@@ -370,7 +369,7 @@ private fun EqEditor(bandsDb: List<Float>, enabled: Boolean, onBandChange: (band
         // Always takes its line, so the curve doesn't jump when the readout appears.
         Txt(
             if (activeBand >= 0) "${EqBands.LABELS[activeBand]} Hz  ${formatDb(bandsDb[activeBand])} dB" else " ",
-            F.foot.num, Modifier.padding(start = 4.dp), tint, maxLines = 1,
+            F.count.copy(fontSize = 22.sp, lineHeight = 26.sp).num, Modifier.padding(start = 4.dp), C.text, maxLines = 1,
         )
         Box(
             Modifier.fillMaxWidth().height(GRAPH_HEIGHT)
@@ -489,7 +488,7 @@ private fun DrawScope.drawCurve(points: List<Offset>, zeroY: Float, color: Color
         lineTo(0f, zeroY)
         close()
     }
-    drawPath(fill, Brush.verticalGradient(listOf(color.copy(alpha = 0.14f), Color.Transparent, color.copy(alpha = 0.14f))))
+    drawPath(fill, color.copy(alpha = 0.10f))
     drawPath(curve, color, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
 }
 
@@ -511,7 +510,7 @@ private fun currentOutput(ctx: Context): OutputDevice = runCatching {
 }.getOrDefault(OutputDevice.SPEAKER)
 
 @SuppressLint("BatteryLife") // The equalizer's whole job is to keep running; the user taps this.
-private fun requestBatteryExemption(ctx: Context) {
+fun requestBatteryExemption(ctx: Context) {
     val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
     if (!launch(ctx, direct)) launch(ctx, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
 }
@@ -520,7 +519,7 @@ private fun openAppDetails(ctx: Context) {
     launch(ctx, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
 }
 
-private fun openNotificationSettings(ctx: Context) {
+fun openNotificationSettings(ctx: Context) {
     val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
     if (!launch(ctx, intent)) openAppDetails(ctx)
 }

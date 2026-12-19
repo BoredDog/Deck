@@ -16,7 +16,8 @@ struct BatteryInfo {
     var level = 0.0         // 0…1
     var charging = false
     var cycles = 0
-    var health = 0.0        // max capacity vs. new, 0…1
+    var health = 0.0        // measured now: full-charge capacity vs. design, 0…1
+    var design = 0          // mAh when new
 }
 
 /// Live Mac stats. `cpu` and `memory` are 0…1.
@@ -31,6 +32,9 @@ struct BatteryInfo {
     @Published var netDown: Int64 = 0      // bytes per second
     @Published var netUp: Int64 = 0
     @Published var battery: BatteryInfo?   // nil on Macs without one
+    /// Apple's own "Maximum Capacity" (System Settings), 0…1. Smoothed by macOS, so it differs from `battery.health`.
+    @Published var appleHealth: Double?
+    private var appleHealthAt = Date.distantPast
     @Published var memoryTight = false     // macOS itself says memory is under pressure
     @Published var cpuHistory: [Double] = []
     @Published var memoryHistory: [Double] = []
@@ -75,6 +79,14 @@ struct BatteryInfo {
         }
         readNetwork()
         battery = Self.readBattery()
+        // system_profiler takes about a second, so it runs off the main thread and at most every 6 hours.
+        if battery != nil, Date().timeIntervalSince(appleHealthAt) > 6 * 3600 {
+            appleHealthAt = Date()
+            Task.detached(priority: .utility) {
+                guard let v = Self.readAppleHealth() else { return }
+                await MainActor.run { SystemMonitor.shared.appleHealth = v }
+            }
+        }
         readApps()
         Self.push(cpu, to: &cpuHistory)
         Self.push(memory, to: &memoryHistory)
@@ -163,8 +175,34 @@ struct BatteryInfo {
         b.cycles = prop("CycleCount") ?? 0
         if let design = prop("DesignCapacity"), design > 0, let full = prop("NominalChargeCapacity") ?? prop("AppleRawMaxCapacity") {
             b.health = min(1, Double(full) / Double(design))
+            b.design = design
         }
         return b
+    }
+
+    nonisolated static func readAppleHealth() -> Double? {
+        let p = Process(), pipe = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
+        p.arguments = ["SPPowerDataType", "-json"]
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return parseAppleHealth(data)
+    }
+
+    /// Finds "sppower_battery_health_maximum_capacity": "83%" anywhere in system_profiler's JSON → 0.83.
+    nonisolated static func parseAppleHealth(_ data: Data) -> Double? {
+        func find(_ o: Any) -> Double? {
+            if let d = o as? [String: Any] {
+                if let s = d["sppower_battery_health_maximum_capacity"] as? String,
+                   let n = Double(s.trimmingCharacters(in: CharacterSet(charactersIn: "% "))), n > 0, n <= 100 { return n / 100 }
+                return d.values.lazy.compactMap(find).first
+            }
+            return (o as? [Any])?.lazy.compactMap(find).first
+        }
+        return (try? JSONSerialization.jsonObject(with: data)).flatMap(find)
     }
 
     private func readApps() {

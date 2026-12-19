@@ -51,22 +51,7 @@ struct PhoneSettings: View {
             if keychainFailed {
                 Text("Deck couldn't save the link key in your Keychain.").font(F.label).foregroundStyle(C.warn)
             }
-            // Until the phone first makes contact; the key never leaves the Keychain otherwise.
-            if client.linked, client.lastSync == nil, let server = client.server, let key = LinkKey.load() {
-                let code = Link.url(server: server, key: key, name: Link.macName)
-                HStack(alignment: .top, spacing: 16) {
-                    if let qr = Self.qr(code) {
-                        Image(decorative: qr, scale: 1).interpolation(.none).resizable()
-                            .frame(width: 180, height: 180)
-                            .padding(12).background(RoundedRectangle(cornerRadius: 8).fill(.white))
-                            .accessibilityLabel("QR code for linking your phone")
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Scan this with your phone's camera.").font(F.body)
-                        Button("Copy link") { copy(code) }.buttonStyle(.pill).help("Copy the link to paste into Deck on your phone")
-                    }
-                }
-            }
+            LinkCode()
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -81,17 +66,15 @@ struct PhoneSettings: View {
     }
 
     private func link() async {
-        guard client.server != nil, await Permission.explain(.phoneLink) else { return }
-        keychainFailed = client.link() == nil
+        guard let ok = await Self.link() else { return }
+        keychainFailed = !ok
         result = nil
     }
 
-    /// Marked concealed so clipboard history skips it: the link holds the key.
-    private func copy(_ text: String) {
-        let pb = NSPasteboard.general
-        pb.declareTypes([.string, NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")], owner: nil)
-        pb.setString(text, forType: .string)
-        pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    /// Makes a new key (replacing any linked phone) after the one-time explainer. nil if not asked or no server; false if the Keychain failed.
+    static func link() async -> Bool? {
+        guard MailboxClient.shared.server != nil, await Permission.explain(.phoneLink) else { return nil }
+        return MailboxClient.shared.link() != nil
     }
 
     /// One pixel per module, black on white; scaled up without smoothing so it stays crisp.
@@ -101,5 +84,36 @@ struct PhoneSettings: View {
         f.correctionLevel = "M"
         guard let out = f.outputImage else { return nil }
         return CIContext().createCGImage(out, from: out.extent)
+    }
+}
+
+/// The QR code and Copy link, until the phone first makes contact; the key never leaves the Keychain otherwise.
+struct LinkCode: View {
+    @ObservedObject private var client = MailboxClient.shared
+
+    var body: some View {
+        if client.linked, client.lastSync == nil, let server = client.server, let key = LinkKey.load() {
+            let code = Link.url(server: server, key: key, name: Link.macName)
+            HStack(alignment: .top, spacing: 16) {
+                if let qr = PhoneSettings.qr(code) {
+                    Image(decorative: qr, scale: 1).interpolation(.none).resizable()
+                        .frame(width: 180, height: 180)
+                        .padding(12).background(RoundedRectangle(cornerRadius: 8).fill(.white))
+                        .accessibilityLabel("QR code for linking your phone")
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Scan this with your phone's camera.").font(F.body)
+                    Button("Copy link") { copy(code) }.buttonStyle(.pill).help("Copy the link to paste into Deck on your phone")
+                }
+            }
+        }
+    }
+
+    /// Marked concealed so clipboard history skips it: the link holds the key.
+    private func copy(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.declareTypes([.string, NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")], owner: nil)
+        pb.setString(text, forType: .string)
+        pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
     }
 }

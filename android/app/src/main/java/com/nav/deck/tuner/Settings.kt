@@ -37,6 +37,11 @@ data class TunerSettings(
 
     fun presetById(id: String?): Preset? = id?.let { wanted -> allPresets.firstOrNull { it.id == wanted } }
 
+    /** The profile's preset, or the one its hand-edited curve now equals (all zeros reads "Flat", not "Custom"). */
+    fun presetFor(p: DeviceProfile): Preset? = presetById(p.presetId) ?: allPresets.firstOrNull { pr ->
+        kotlin.math.abs(pr.preampDb - p.preampDb) < 0.05f && pr.bandsDb.zip(p.bandsDb).all { (a, b) -> kotlin.math.abs(a - b) < 0.05f }
+    }
+
     fun profileFor(device: OutputDevice): DeviceProfile =
         profiles[device.key]?.copy(deviceName = device.name) ?: DeviceProfile.defaultFor(device)
 

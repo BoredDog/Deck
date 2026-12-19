@@ -234,4 +234,41 @@ class QuickParseTests {
         assertEquals("Dentist appointment Friday 3pm", SmartPolish.clean("dentist apt fri 3pm -> Dentist appointment Friday 3pm"))
         assertNull(SmartPolish.clean("  \n "))
     }
+
+    // MARK: a day of the month without a month (the 2026-12-18 bug: "dinner on 22nd 8pm" went to tomorrow)
+
+    @Test fun ordinalDayThisMonth() {
+        val r = p("dinner on 22nd 8pm")
+        assertEquals("Dinner", r.title)
+        assertEquals(at(11, 22, 20), r.start)
+        assertEquals(at(11, 16), p("pay rent on the 16th").start)
+        assertEquals("Pay rent", p("pay rent on the 16th").title)
+    }
+
+    @Test fun ordinalDayPastMovesToNextMonth() {
+        assertEquals(at(12, 3), p("bins the 3rd").start)
+        assertEquals(at(12, 1), p("invoice 1st").start)
+        // November has no 31st, so the next month that does.
+        assertEquals(at(12, 31), p("party on the 31st").start)
+        assertEquals(at(1, 31, year = 2027), p("x 31st", LocalDateTime.of(2026, 12, 31, 23, 0).plusDays(1)).start)
+    }
+
+    @Test fun ordinalWithMonthStillWorks() {
+        assertEquals(at(12, 22), p("trip on the 22nd of December").start)
+        assertEquals(at(12, 2), p("dec 2nd party").start)
+    }
+
+    // MARK: "remind me"
+
+    @Test fun remindMeIsAReminderWithoutThePhrase() {
+        assertTrue(QuickParse.isReminder("Remind me to call mum tomorrow 5pm"))
+        assertTrue(QuickParse.isReminder("call mum, remind me"))
+        assertFalse(QuickParse.isReminder("reminders review"))
+        assertFalse(QuickParse.isReminder("Lunch with Sam Friday 1pm"))
+        val r = p("Remind me to call mum tomorrow 5pm")
+        assertEquals("Call mum", r.title)
+        assertEquals(at(11, 17, 17), r.start)
+        assertEquals("Call mum", p("call mum, remind me").title)
+        assertEquals("Buy milk", p("remind me buy milk").title)
+    }
 }

@@ -31,7 +31,6 @@ final class FansTests: XCTestCase {
         XCTAssertEqual(FanMath.clamp(500, min: 1199, max: 7199), 1199)
         XCTAssertEqual(FanMath.clamp(9000, min: 1199, max: 7199), 7199)
         XCTAssertEqual(FanMath.clamp(3000, min: 1199, max: 7199), 3000)
-        XCTAssertEqual(FanMath.cooler(min: 1199, max: 7199), 3599)   // 1199 + 0.4 × 6000
         XCTAssertEqual(Fan(id: 0, rpm: 4199, min: 1199, max: 7199).level, 0.5)
     }
 
@@ -41,21 +40,14 @@ final class FansTests: XCTestCase {
         XCTAssertTrue(FanMath.hasFans(1))
     }
 
-    func testTemperatureGroups() {
-        let g = Fans.groups(["Tp01": 80, "Te05": 60, "Tg0f": 50, "TB0T": 36, "TB1T": 38, "Ts1P": 31,
-                             "Tz11": 0, "TVM3": -0.01, "Ts0P": 72, "TW0P": 44, "TCMz": 94])
-        XCTAssertEqual(g, [Temperature(name: "Processor", celsius: 70), Temperature(name: "Graphics", celsius: 50),
-                           Temperature(name: "Battery", celsius: 37), Temperature(name: "Case", celsius: 31)])
-        XCTAssertEqual(Fans.groups([:]), [])
-    }
-
     /// Reads (never writes) the real SMC on this Mac.
     func testLiveRead() throws {
         let smc = try XCTUnwrap(SMC())
         let n = smc.value("FNum") ?? 0
         XCTAssertGreaterThanOrEqual(n, 0)
         print("FNum", n, "F0Ac", smc.value("F0Ac") as Any, "F0Mn", smc.value("F0Mn") as Any, "F0Mx", smc.value("F0Mx") as Any)
-        let temps = Fans.groups(Dictionary(uniqueKeysWithValues: smc.allKeys().filter { Fans.group(for: $0) != nil }.compactMap { k in smc.value(k).map { (k, $0) } }))
-        print("Temps", temps.map { "\($0.name) \(Int($0.celsius))°C" })
+        let keys = smc.allKeys().filter { $0.hasPrefix("T") }
+        let labels = SensorMap.label(keys: keys, chip: "M2", pCores: 4, eCores: 4)
+        print("Named", labels.values.filter(\.labelled).map { "\($0.name)=\($0.key) \(Int(smc.value($0.key) ?? 0))°C" }.sorted())
     }
 }

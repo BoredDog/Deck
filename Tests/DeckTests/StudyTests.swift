@@ -144,4 +144,11 @@ final class StudyTests: XCTestCase {
         XCTAssertNil(sessions.first?.subject)
         XCTAssertEqual(try c.mainContext.fetchCount(FetchDescriptor<Deadline>()), 0)
     }
+
+    @MainActor func testRecentAlertsDropOldAndFinishedDeadlineReminders() {
+        func a(_ text: String, _ kind: String, daysAgo: Double) -> Activity { let x = Activity(text, kind: kind); x.date = now - daysAgo * 86_400; return x }
+        let all = [a("1 day left: Essay, Sat 10:00", "task", daysAgo: 1), a("2 hours left: Lab, 12:00", "task", daysAgo: 1),
+                   a("Deck update ready", "info", daysAgo: 2), a("Converted x.mov", "convert", daysAgo: 8)]
+        XCTAssertEqual(HomeView.recentAlerts(all, openDeadlines: ["Essay"], now: now).map(\.text), ["1 day left: Essay, Sat 10:00", "Deck update ready"])
+    }
 }

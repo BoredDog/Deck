@@ -1,11 +1,16 @@
 package com.nav.deck
 
 import android.Manifest
+import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.graphics.Color as AColor
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.CalendarContract
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -15,40 +20,41 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import com.nav.deck.tuner.AppGraph
 import com.nav.deck.tuner.TunerService
 import kotlinx.coroutines.Dispatchers
@@ -60,20 +66,32 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
+
+const val TODAY = 0
+const val REMINDERS = 1
+const val NOTES = 2
+const val SCAN = 3
+const val MORE = 4
+
+/** Opens another tab at a page ("" for its top): search results, "Link your Mac" buttons. */
+val LocalGo = staticCompositionLocalOf<(Int, String) -> Unit> { { _, _ -> } }
+
+/** Where an intent sends you. `n` makes each one new, so the same jump twice still happens. */
+data class Jump(val n: Int, val tab: Int, val stack: String = "", val focusAdd: Boolean = false)
 
 class MainActivity : ComponentActivity() {
     // Bumped on every return to the app, so lists re-read the calendar then and never poll.
     private var resumes by mutableIntStateOf(0)
-    // Bumped when a deck://link arrives or the connection notification is tapped, so the Mac tab comes to the front.
-    private var showMac by mutableIntStateOf(0)
+    private var jump by mutableStateOf(Jump(0, TODAY))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.auto(AColor.TRANSPARENT, AColor.TRANSPARENT), SystemBarStyle.auto(AColor.TRANSPARENT, AColor.TRANSPARENT))
         super.onCreate(savedInstanceState)
         // Only a fresh start: after a rotation the same intent would link again and drop the snapshot.
         if (savedInstanceState == null) openLink(intent)
-        setContent { App(resumes, showMac) }
+        setContent { App(resumes, jump) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -81,16 +99,24 @@ class MainActivity : ComponentActivity() {
         openLink(intent)
     }
 
-    /** The camera opens `deck://link?…` from the Mac's QR code here. */
+    private fun go(tab: Int, stack: String = "", focusAdd: Boolean = false) { jump = Jump(jump.n + 1, tab, stack, focusAdd) }
+
+    /** deck://link from the Mac's QR code, the notifications, the widget and the Quick Settings tiles land here. */
     private fun openLink(i: Intent) {
-        // Any app or web page can open a deck:// link, so it waits for the user to confirm on the Mac tab.
-        if (i.action == Intent.ACTION_VIEW) i.dataString?.let {
-            val p = Link.parse(it)
-            LinkSync.toConfirm = p
-            if (p == null) LinkSync.pasteProblem = LinkSync.BAD_LINK
-            showMac++
+        when (i.action) {
+            // Any app or web page can open a deck:// link, so it waits for the user to confirm under More › Your Mac.
+            Intent.ACTION_VIEW -> i.dataString?.let {
+                val p = Link.parse(it)
+                LinkSync.toConfirm = p
+                if (p == null) LinkSync.pasteProblem = LinkSync.BAD_LINK
+                go(MORE, "mac")
+            }
+            SHOW_MAC -> go(MORE, "mac")
+            SHOW_REMINDERS -> go(REMINDERS)
+            SHOW_TODAY -> go(TODAY)
+            QUICK_ADD -> go(TODAY, focusAdd = true)
+            OPEN_SCAN -> go(SCAN)
         }
-        if (i.action == SHOW_MAC) showMac++
     }
 
     override fun onStart() {
@@ -106,45 +132,60 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         resumes++
         LinkSync.kick(this)
+        val app = applicationContext
+        thread { runCatching { DeckWidget.update(app) } }
     }
 
-    override fun onStop() {
-        super.onStop()
-        // Smart polish's model (about 1 GB) is only for typing in Deck. onTrimMemory can't do this: the foreground
-        // services keep the process from ever counting as in the background.
-        if (!isChangingConfigurations) SmartPolish.close()
-    }
+    // The user wants Smart polish ready instantly, so its model stays loaded while Deck runs in the background.
+    // shortcut: keeps ~1 GB in memory; if Android starts killing Deck, close it again after some idle minutes.
 
     companion object {
         const val SHOW_MAC = "com.nav.deck.action.SHOW_MAC"
+        const val SHOW_REMINDERS = "com.nav.deck.action.SHOW_REMINDERS"
+        const val SHOW_TODAY = "com.nav.deck.action.SHOW_TODAY"
+        const val QUICK_ADD = "com.nav.deck.action.QUICK_ADD"
+        const val OPEN_SCAN = "com.nav.deck.action.SCAN"
     }
 }
 
-private val tabs = listOf(Tab("Today", R.drawable.ic_tab_today), Tab("Mac", R.drawable.ic_tab_mac), Tab("Sound", R.drawable.ic_tab_sound), Tab("Scan", R.drawable.ic_tab_scan))
+private val tabs = listOf(
+    Tab("Today", R.drawable.ic_tab_today), Tab("Reminders", R.drawable.ic_tab_reminders), Tab("Notes", R.drawable.ic_tab_notes),
+    Tab("Scan", R.drawable.ic_tab_scan), Tab("More", R.drawable.ic_tab_more),
+)
 
-/** Four tabs, each with its own pushed screens (one per line in `stack`). Each screen keeps its scroll position. */
+/** Five tabs, each with its own pushed screens (one per line in `stack`). Each screen keeps its scroll position. */
 @Composable
-private fun App(resumes: Int, showMac: Int) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+private fun App(resumes: Int, jump: Jump) {
+    var tab by rememberSaveable { mutableIntStateOf(TODAY) }
     var stack by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(showMac) { if (showMac > 0) { tab = 1; stack = "" } }
+    var focusAdd by remember { mutableIntStateOf(0) }
+    LaunchedEffect(jump) { if (jump.n > 0) { tab = jump.tab; stack = jump.stack; if (jump.focusAdd) focusAdd++ } }
     BackHandler(stack.isNotEmpty()) { stack = stack.substringBeforeLast("\n", "") }
     val push: (String) -> Unit = { stack = if (stack.isEmpty()) it else "$stack\n$it" }
     val back: () -> Unit = { stack = stack.substringBeforeLast("\n", "") }
+    val go: (Int, String) -> Unit = { t, s -> tab = t; stack = s }
     val page = stack.substringAfterLast("\n").ifEmpty { null }
     val saved = rememberSaveableStateHolder()
+    val density = LocalDensity.current
+    var bar by remember { mutableStateOf(0.dp) }
 
-    Box(Modifier.fillMaxSize().background(C.bg).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-        saved.SaveableStateProvider("$tab/$stack") {
-            when (tab) {
-                0 -> TodayTab(resumes, page, push, back)
-                1 -> MacTab(resumes, page, push, back)
-                2 -> SoundTab(resumes, page, push, back)
-                else -> ScanTab(resumes, page, push, back)
+    CompositionLocalProvider(LocalGo provides go, LocalBarHeight provides bar) {
+        Box(Modifier.fillMaxSize().background(C.bg).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
+            saved.SaveableStateProvider("$tab/$stack") {
+                when (tab) {
+                    TODAY -> TodayTab(resumes, page, push, back, focusAdd)
+                    REMINDERS -> RemindersTab(resumes, page, push, back)
+                    NOTES -> NotesTab(resumes, page, push, back)
+                    SCAN -> ScanTab(resumes, page, push, back)
+                    else -> MoreTab(resumes, page, push, back)
+                }
+            }
+            Column(Modifier.align(Alignment.BottomCenter)) {
+                UndoBar()
+                // Tapping the current tab goes back to its top, like iOS.
+                TabBar(tabs, tab, { tab = it; stack = "" }, Modifier.onSizeChanged { bar = with(density) { it.height.toDp() } })
             }
         }
-        // Tapping the current tab goes back to its top, like iOS.
-        TabBar(tabs, tab, { tab = it; stack = "" }, Modifier.align(Alignment.BottomCenter))
     }
 }
 
@@ -161,19 +202,31 @@ fun preview(p: Parsed, where: String?): String {
 // MARK: Today tab
 
 @Composable
-private fun TodayTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Unit) {
-    if (page == "moodle") { MoodlePage(resumes, back); return }
-    if (page == "polish") { SmartPolishPage(back); return }
+private fun TodayTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Unit, focusAdd: Int) {
     val ctx = LocalContext.current
+    val version = LinkSync.version
+    val linked = remember(version) { LinkSync.link(ctx) != null }
+    val snap = remember(version) { if (linked) LinkSync.view(ctx) else null }
+    val deadlines = snap?.deadlines.orEmpty()
+    when {
+        page == "moodle" -> return MoodlePage(resumes, back)
+        page == "polish" -> return SmartPolishPage(back)
+        page == "search" -> return SearchPage(back)
+        page == "newDeadline" -> return NewDeadlinePage(back)
+        page == "done" -> return DoneDeadlinesPage(deadlines, push, back)
+        page != null && page.startsWith("deadline:") -> return DeadlinePage(deadlines.find { it.key == page.removePrefix("deadline:") }, back)
+    }
     fun granted() = listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
         .all { ctx.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
     var allowed by remember { mutableStateOf(granted()) }
     var asked by remember { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { allowed = granted(); asked = true }
     LaunchedEffect(resumes) { allowed = granted() }
-    val linked = remember(LinkSync.version) { LinkSync.link(ctx) != null }
+    val store = remember { CalendarStore(ctx.contentResolver) }
+    var changes by remember { mutableIntStateOf(0) }
 
     TabScreen("Today", DateTimeFormatter.ofPattern("EEEE d MMMM").format(LocalDate.now())) {
+        Section { ListRow("Search notes, reminders, scans", titleColor = C.text2, titleLines = 1, onClick = { push("search") }) }
         if (!allowed) {
             Section(
                 "Calendar",
@@ -185,19 +238,15 @@ private fun TodayTab(resumes: Int, page: String?, push: (String) -> Unit, back: 
                     ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)))
                 }
             }
-        } else {
-            val store = remember { CalendarStore(ctx.contentResolver) }
-            var changes by remember { mutableIntStateOf(0) }
-            QuickAdd(store, resumes, push) { changes++ }
-            Schedule(store, resumes + changes)
-            // While linked, the Mac fetches Moodle, so the phone's own connect is hidden.
-            if (!linked) MoodleSection(store, resumes, push)
-        }
+        } else QuickAdd(store, resumes, linked, focusAdd, push) { changes++ }
+        Schedule(store.takeIf { allowed }, snap?.events.orEmpty(), resumes + changes)
+        // While linked, the Mac fetches Moodle, so the phone's own connect is hidden.
+        if (linked) DeadlinesSection(deadlines, push) else if (allowed) MoodleSection(store, resumes, push)
     }
 }
 
 @Composable
-private fun QuickAdd(store: CalendarStore, resumes: Int, push: (String) -> Unit, added: () -> Unit) {
+private fun QuickAdd(store: CalendarStore, resumes: Int, linked: Boolean, focusAdd: Int, push: (String) -> Unit, added: () -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("deck", 0) }
     var cals by remember { mutableStateOf(emptyList<Cal>()) }
@@ -206,6 +255,8 @@ private fun QuickAdd(store: CalendarStore, resumes: Int, push: (String) -> Unit,
     var done by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var addedTo by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(focusAdd) { if (focusAdd > 0) runCatching { focus.requestFocus() } }
     LaunchedEffect(resumes) { cals = withContext(Dispatchers.IO) { store.writable() } }
     LaunchedEffect(done) { if (done) { delay(4000); done = false } }
     // Smart polish's title for `first` once it arrives; the rules' reading until then (and if Add comes first).
@@ -225,9 +276,16 @@ private fun QuickAdd(store: CalendarStore, resumes: Int, push: (String) -> Unit,
     val parsed = text.takeIf { it.isNotBlank() }?.let { t ->
         QuickParse.parse(t, LocalDateTime.now()).let { p -> polished?.takeIf { it.first == t }?.let { p.copy(title = it.second) } ?: p }
     }
+    // "remind me …" makes a reminder on your Mac when linked; otherwise it's an event like any other line.
+    val reminder = linked && QuickParse.isReminder(text)
+    fun reminderLine(p: Parsed) = "Reminder · " + (p.start?.let { dueText(it.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), p.hasTime) } ?: "no date")
     fun add() {
         val p = parsed ?: return
         problem = when {
+            reminder -> {
+                LinkSync.queue(ctx, Sync.taskAdd(p.title, p.start?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli(), p.hasTime))
+                addedTo = reminderLine(p); text = ""; done = true; null
+            }
             cal == null -> "Pick a calendar first."
             p.start == null -> "Add a day or time."
             store.add(cal, p) -> { addedTo = preview(p, cal.label); text = ""; done = true; added(); null }
@@ -235,19 +293,27 @@ private fun QuickAdd(store: CalendarStore, resumes: Int, push: (String) -> Unit,
         }
     }
 
-    val hint = if (cals.none { it.isOutlook }) "To add to Outlook, turn on Sync calendars in Outlook › Settings › your account." else null
+    val hint = when {
+        cals.none { it.isOutlook } -> "To add to Outlook, turn on Sync calendars in Outlook › Settings › your account."
+        linked -> "Start with “remind me” to make a reminder on your Mac."
+        else -> null
+    }
     // Say where it went: an event next week isn't in Today's list, and that shouldn't look like a failure.
-    Section("Quick add", problem ?: if (done) "Added · $addedTo" else hint, when { problem != null -> C.warn; done -> C.green; else -> C.text2 }) {
+    Section("Quick add", problem ?: if (done) "Added · $addedTo" else hint, when { problem != null -> C.warn; done -> C.tint; else -> C.text2 }) {
         FieldRow(
             text, { text = it; problem = null }, "Lunch with Sam Friday 1pm", onDone = ::add,
             action = if (done) "Added" else "Add",
-            actionColor = when { done -> C.green; parsed?.start != null && cal != null -> C.tint; else -> null },
+            actionColor = when { done -> C.tint; reminder || (parsed?.start != null && cal != null) -> C.tint; else -> null },
+            focus = focus,
         )
         // The polished title leads the line, so you see what it will add.
         val shownTitle = polished?.takeIf { it.first == text }?.second
-        if (parsed != null) ListRow(listOfNotNull(shownTitle, preview(parsed, cal?.label)).joinToString(" · "), titleStyle = F.sub.num, titleColor = if (parsed.start == null) C.warn else C.text2)
-        if (cals.size > 1 || (cal == null && cals.isNotEmpty())) {
-            MenuRow("Calendar", cal?.label ?: "Choose", cals, { it.label }, cal) {
+        if (parsed != null) ListRow(
+            listOfNotNull(shownTitle, if (reminder) reminderLine(parsed) else preview(parsed, cal?.label)).joinToString(" · "),
+            titleStyle = F.sub.num, titleColor = if (parsed.start == null && !reminder) C.warn else C.text2,
+        )
+        if (!reminder && (cals.size > 1 || (cal == null && cals.isNotEmpty()))) {
+            MenuRow("Calendar", cal?.label ?: "Choose", cals, { it.label }, cal, dot = { c -> c.color?.let { Color(it) } }) {
                 saved = it.id
                 prefs.edit().putLong("calendar", it.id).apply()
             }
@@ -258,7 +324,7 @@ private fun QuickAdd(store: CalendarStore, resumes: Int, push: (String) -> Unit,
 
 /** Smart polish: switch, model setup and removal. */
 @Composable
-private fun SmartPolishPage(back: () -> Unit) {
+fun SmartPolishPage(back: () -> Unit) {
     val ctx = LocalContext.current
     var on by remember { mutableStateOf(SmartPolish.isOn(ctx)) }
     val file = remember(SmartPolish.version) { SmartPolish.model(ctx).takeIf { it.isFile } }
@@ -279,6 +345,7 @@ private fun SmartPolishPage(back: () -> Unit) {
             if (SmartPolish.problem != null) C.warn else C.text2,
         ) {
             ListRow("Status", value = status)
+            busy?.let { DotProgress(it, "Setup progress") }
             ActionRow(if (file != null) "Choose another model file" else "Choose model file", enabled = busy == null) {
                 SmartPolish.problem = null
                 choose.launch(arrayOf("*/*"))
@@ -288,36 +355,61 @@ private fun SmartPolishPage(back: () -> Unit) {
     }
 }
 
+/** Today and tomorrow, as iOS Calendar shows them: the phone's calendars and the Mac's, each with its colour. */
 @Composable
-private fun Schedule(store: CalendarStore, refresh: Int) {
-    var items by remember { mutableStateOf<List<Happening>?>(null) }
+private fun Schedule(store: CalendarStore?, mac: List<Happening>, refresh: Int) {
+    val ctx = LocalContext.current
+    var phone by remember { mutableStateOf<List<Happening>?>(null) }
+    var changed by remember { mutableIntStateOf(0) }
     var all by remember { mutableStateOf(false) }
-    LaunchedEffect(refresh) { items = withContext(Dispatchers.IO) { store.upcoming() } }
-    val list = items ?: return
+    // Read live, never kept: a change in the calendar (an Outlook sync, a delete) redraws it while it's on screen.
+    DisposableEffect(store) {
+        val o = object : ContentObserver(Handler(Looper.getMainLooper())) { override fun onChange(self: Boolean) { changed++ } }
+        if (store != null) ctx.contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, o)
+        onDispose { if (store != null) ctx.contentResolver.unregisterContentObserver(o) }
+    }
+    LaunchedEffect(refresh, changed, store) {
+        if (changed > 0) delay(300) // a sync writes many rows at once
+        phone = if (store == null) emptyList() else withContext(Dispatchers.IO) { runCatching { store.upcoming() }.getOrDefault(emptyList()) }
+    }
+    val now = Instant.now()
+    val list = Agenda.merge(phone ?: return, mac.filter { it.end > now })
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
-    val (now, later) = list.partition { it.begin.atZone(zone).toLocalDate() <= today }
-    val shownNow = if (all) now else now.take(3)
-    val shownLater = if (all) later else later.take(3 - shownNow.size)
+    val (todays, tomorrow) = list.partition { it.begin.atZone(zone).toLocalDate() <= today }
+    Section("Today") {
+        if (todays.isEmpty()) EmptyRow(if (tomorrow.isEmpty()) "Nothing on your calendar." else "Nothing else today.")
+        todays.forEach { EventRow(it) }
+    }
+    if (tomorrow.isNotEmpty()) Section("Tomorrow") {
+        (if (all) tomorrow else tomorrow.take(4)).forEach { EventRow(it) }
+        if (tomorrow.size > 4) ActionRow(if (all) "Show less" else "Show all ${tomorrow.size}") { all = !all }
+    }
+}
 
-    @Composable
-    fun Event(h: Happening) = ListRow(
+/** A coloured bar for its calendar, the title, the time and calendar. Tinted with "Now" while it's on; tap opens it in the calendar app. */
+@Composable
+private fun EventRow(h: Happening) {
+    val ctx = LocalContext.current
+    val now = Instant.now()
+    val on = !h.allDay && h.begin <= now && h.end > now
+    val zone = ZoneId.systemDefault()
+    val time = if (h.allDay) "All day" else "${timeFmt.format(h.begin.atZone(zone))}–${timeFmt.format(h.end.atZone(zone))}"
+    ListRow(
         h.title,
-        leading = { Txt(if (h.allDay) "All day" else timeFmt.format(h.begin.atZone(zone)), F.sub.num, color = C.text2, maxLines = 1) },
+        subtitle = listOf(time, h.calendar).filter { it.isNotEmpty() }.joinToString(" · "), subtitleStyle = F.monoSub,
+        start = 12.dp,
+        leading = { Box(Modifier.width(3.dp).height(36.dp).background(h.color?.let { Color(it) } ?: C.text2, RoundedCornerShape(2.dp))) },
+        trailing = if (on) { { Row(verticalAlignment = Alignment.CenterVertically) { Dot(C.live); Txt("NOW", F.label, Modifier.padding(start = 6.dp), maxLines = 1) } } } else null,
+        onClick = h.eventId?.let { id ->
+            {
+                val i = Intent(Intent.ACTION_VIEW, ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id))
+                if (!h.allDay) i.putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, h.begin.toEpochMilli()).putExtra(CalendarContract.EXTRA_EVENT_END_TIME, h.end.toEpochMilli())
+                runCatching { ctx.startActivity(i) }
+                Unit
+            }
+        },
     )
-
-    @Composable
-    fun More() { if (list.size > 3) ActionRow(if (all) "Show less" else "Show all ${list.size}") { all = !all } }
-
-    Section("Schedule") {
-        if (now.isEmpty()) GreyRow("All clear for today.")
-        shownNow.forEach { Event(it) }
-        if (shownLater.isEmpty()) More()
-    }
-    if (shownLater.isNotEmpty()) Section("Tomorrow") {
-        shownLater.forEach { Event(it) }
-        More()
-    }
 }
 
 @Composable
@@ -340,7 +432,7 @@ private fun MoodleSection(store: CalendarStore, resumes: Int, push: (String) -> 
     val synced = MoodleSync.lastSync(ctx)
     val problem = MoodleSync.problem(ctx)
     Section("Deadlines", problem, C.warn) {
-        if (items.isEmpty()) GreyRow("No deadlines coming up.")
+        if (items.isEmpty()) EmptyRow("No deadlines coming up.")
         for (d in items.take(3)) ListRow(d.title, subtitle = dayFmt.format(d.due.atZone(ZoneId.systemDefault())), value = Moodle.shortCountdown(d.due, now))
         ChevronRow("Moodle", synced?.let { "Updated ${Moodle.ago(it, now)}" } ?: "Not updated yet") { push("moodle") }
     }
@@ -400,269 +492,6 @@ private fun MoodlePage(resumes: Int, back: () -> Unit) {
     }
 }
 
-// MARK: Mac tab
-
-/** `resumes` makes it re-read the "updated 2 min ago" line on every return to the app. */
-@Composable
-private fun MacTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Unit) {
-    val ctx = LocalContext.current
-    val version = LinkSync.version
-    val link = remember(version) { LinkSync.link(ctx) }
-    val snap = remember(version) { link?.let { LinkSync.view(ctx) } }
-    val deadlines = snap?.deadlines.orEmpty()
-    when {
-        page == "linkHelp" -> return LinkHelpPage(back)
-        page == "apps" -> return ChooseAppsPage(back)
-        page == "newDeadline" -> return NewDeadlinePage(back)
-        page == "done" -> return DoneDeadlinesPage(deadlines, push, back)
-        page != null && page.startsWith("deadline:") -> return DeadlinePage(deadlines.find { it.key == page.removePrefix("deadline:") }, back)
-    }
-    LinkSync.toConfirm?.let { p -> return ConfirmLink(p, replacing = link != null) }
-    if (link == null) return LinkScreen(push)
-
-    val name = snap?.mac?.ifEmpty { null } ?: link.name
-    val now = Instant.now()
-    val heard = LinkSync.heard(ctx)
-    val problem = LinkSync.problem
-    val status = problem ?: heard?.let { "$name · updated ${Moodle.ago(it, now)}" } ?: "Waiting for your Mac"
-    TabScreen("Mac", status, if (problem == null) C.text2 else C.warn) {
-        NotificationSection(resumes, firstTime = true, why = "Optional. Texts sent from your Mac, things it shares and Find my phone show as notifications.")
-        if (snap != null) {
-            FocusSection(snap.focus)
-            snap.media?.let { NowPlayingSection(it) }
-            TasksSection(snap.tasks)
-            DeadlinesSection(deadlines, push)
-            NoteSection(snap.inbox)
-        }
-        PhoneSection(resumes, push)
-        BackupSection(resumes)
-        Section(footer = LinkSync.pasteProblem ?: "Linked to $name through ${link.host}.", footerColor = if (LinkSync.pasteProblem != null) C.warn else C.text2) {
-            ActionRow("Update now") { LinkSync.kick(ctx) }
-            ActionRow("Unlink this phone", C.red) { LinkSync.unlink(ctx) }
-        }
-    }
-}
-
-@Composable
-private fun FocusSection(f: Focus) {
-    val ctx = LocalContext.current
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val ends = f.endsAt
-    if (f.running && !f.paused && ends != null) {
-        val owner = LocalLifecycleOwner.current
-        // A local tick while the screen is showing; nothing goes over the network.
-        LaunchedEffect(ends) { owner.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { now = System.currentTimeMillis(); delay(1000) } } }
-    }
-    val left = if (ends != null && !f.paused) maxOf(0, (ends - now) / 1000) else f.remaining.toLong()
-    Section("Focus") {
-        // A timer that ran out here counts as stopped until the next sync says otherwise.
-        if (f.running && left > 0) {
-            ListRow(
-                "%d:%02d".format(left / 60, left % 60), titleStyle = F.large.num, titleLines = 1,
-                subtitle = if (f.paused) "Paused" else if (f.phase == "rest") "Break" else "Focus",
-                trailing = { TextButton("Stop", C.red) { LinkSync.queue(ctx, Sync.focusStop(), 0) } },
-            )
-        } else {
-            val m = f.todayMinutes
-            ActionRow("Start 25 min focus") { LinkSync.queue(ctx, Sync.focusStart(25), 0) }
-            ListRow("Today", value = "${m / 60}h ${m % 60}m")
-            ListRow("Streak", value = "${f.streak} ${if (f.streak == 1) "day" else "days"}")
-        }
-    }
-}
-
-@Composable
-private fun NowPlayingSection(m: Media) {
-    val ctx = LocalContext.current
-    var volume by remember(m.volume) { mutableFloatStateOf(m.volume.toFloat()) }
-    fun send(op: org.json.JSONObject) = LinkSync.queue(ctx, op, 0)
-    Section("Now playing") {
-        ListRow(m.title.ifEmpty { "Nothing playing" }, subtitle = listOf(m.artist, m.app).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { null })
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            TextButton("Previous") { send(Sync.media("previous")) }
-            TextButton(if (m.playing) "Pause" else "Play") { send(Sync.media("toggle")) }
-            TextButton("Next") { send(Sync.media("next")) }
-        }
-        SliderRow("Volume", volume, 0f..100f, { volume = it }, "${volume.roundToInt()}%", step = 1f, onDone = { send(Sync.volume(volume.roundToInt())) })
-    }
-}
-
-/** What this phone shares with the Mac. Each switch explains itself first when Android still has to allow it. */
-@Composable
-private fun PhoneSection(resumes: Int, push: (String) -> Unit) {
-    val ctx = LocalContext.current
-    val prefs = remember { Phone.prefs(ctx) }
-    var notifyOn by remember { mutableStateOf(Phone.notifyOn(ctx)) }
-    var textsOn by remember { mutableStateOf(prefs.getBoolean("textsOn", false)) }
-    var access by remember { mutableStateOf(Phone.notifyAccess(ctx)) }
-    var smsOk by remember { mutableStateOf(Phone.smsAllowed(ctx)) }
-    // Asked Android and it said no: maybe "restricted settings", which sideloaded apps get.
-    var notifyTried by remember { mutableStateOf(false) }
-    var smsTried by remember { mutableStateOf(false) }
-    var said by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(said) { if (said != null) { delay(2500); said = null } }
-    LaunchedEffect(resumes) {
-        access = Phone.notifyAccess(ctx)
-        smsOk = Phone.smsAllowed(ctx)
-        // Allowed in Settings since: start watching, and post if they changed.
-        if (textsOn && smsOk) { Phone.watchTexts(ctx); Phone.textsChanged(ctx) }
-    }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        smsOk = Phone.smsAllowed(ctx)
-        smsTried = true
-        if (smsOk) Phone.setTexts(ctx, true)
-    }
-    val apps = remember(resumes, notifyOn) { Phone.apps(ctx).size }
-
-    Section("This phone", said ?: "Your Mac also shows this phone's battery. Everything goes only to your Mac, encrypted.") {
-        ToggleRow("Notifications on Mac", if (notifyOn && !access) "Needs notification access" else null, notifyOn) {
-            notifyOn = !notifyOn
-            prefs.edit().putBoolean("notifyOn", notifyOn).apply()
-        }
-        if (notifyOn) ChevronRow("Choose apps", if (apps == 0) "None" else "$apps") { push("apps") }
-        ToggleRow("Texts on Mac", if (textsOn && !smsOk) "Needs permission" else null, textsOn) {
-            textsOn = !textsOn
-            if (!textsOn || smsOk) Phone.setTexts(ctx, textsOn) else prefs.edit().putBoolean("textsOn", true).apply()
-        }
-        ActionRow("Send clipboard to Mac") { said = Phone.sendClipboard(ctx) }
-    }
-    if (notifyOn && !access) Section(
-        "Notifications on Mac",
-        "Deck sends notifications from the apps you choose to your Mac. Android asks you to allow notification access for Deck first.",
-    ) {
-        ActionRow("Allow notification access") { notifyTried = true; ctx.startActivity(Phone.notifySettings(ctx)) }
-        if (notifyTried) RestrictedHint()
-    }
-    if (textsOn && !smsOk) Section(
-        "Texts on Mac",
-        "Read and answer your texts on your Mac. Deck reads your texts and contact names on this phone and sends texts you write on the Mac. They go only to your Mac.",
-    ) {
-        ActionRow("Allow texts and contacts") { ask.launch(Phone.smsPermissions) }
-        if (smsTried) RestrictedHint()
-    }
-}
-
-/** Photos and videos to the home server, as plain files. Explains itself before Android asks for the photos. */
-@Composable
-private fun BackupSection(resumes: Int) {
-    val ctx = LocalContext.current
-    var on by remember { mutableStateOf(Backup.photosOn(ctx)) }
-    var all by remember { mutableStateOf(Backup.allPhotos(ctx)) }
-    var some by remember { mutableStateOf(Backup.somePhotos(ctx)) }
-    var tried by remember { mutableStateOf(false) }
-    var said by remember { mutableStateOf<String?>(null) }
-    var counted by remember { mutableStateOf<Tally?>(null) }
-    LaunchedEffect(said) { if (said != null) { delay(2500); said = null } }
-    val running = Backup.live
-    // Counts again on every return to the app and when a run ends; while one runs, it reports its own progress.
-    LaunchedEffect(resumes, on, all, some, running == null) {
-        all = Backup.allPhotos(ctx)
-        some = Backup.somePhotos(ctx)
-        if (on && running == null && (all || some)) counted = withContext(Dispatchers.IO) { runCatching { Backup.tally(ctx) }.getOrNull() }
-    }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        all = Backup.allPhotos(ctx)
-        some = Backup.somePhotos(ctx)
-        tried = true
-        if (all || some) Backup.setPhotos(ctx, true)
-    }
-    val see = all || some
-    Section("Home server backup", said ?: "On Wi-Fi while charging. Saved as normal files in ~/Backups/Deck on your home server.") {
-        ToggleRow("Back up photos automatically", if (on && !see) "Needs permission" else null, on) {
-            on = !on
-            Backup.setPhotos(ctx, on)
-        }
-        if (on && see) {
-            val t = running ?: counted
-            val problem = Backup.problem
-            val line = when {
-                problem != null -> problem
-                t == null -> "Counting…"
-                t.done >= t.total -> "Up to date"
-                else -> "Backed up ${"%,d".format(t.done)} of ${"%,d".format(t.total)} · ${BackupPlan.bytes(t.left)} to go"
-            }
-            val waiting = running == null && problem == null && t != null && t.done < t.total
-            ListRow(line, subtitle = if (waiting) "Waiting for Wi-Fi and charging" else null, titleColor = if (problem != null) C.warn else C.text)
-            if (some) ActionRow("Deck can only see some photos — Allow all") { ask.launch(Backup.photoPermissions) }
-            ActionRow("Back up now", enabled = running == null) { said = if (Backup.now(ctx)) "Backing up" else "Waiting for Wi-Fi" }
-        }
-    }
-    if (on && !see) Section(
-        "Photo backup",
-        "Deck copies your photos and videos to your home server, with their location, oldest first. They go only to your server.",
-    ) {
-        ActionRow("Allow photos and videos") { ask.launch(Backup.photoPermissions) }
-        if (tried) ActionRow("Open Deck's settings") {
-            ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)))
-        }
-    }
-}
-
-/** Android blocks notification access and SMS for apps installed outside an app store until you allow it. */
-@Composable
-private fun RestrictedHint() {
-    val ctx = LocalContext.current
-    GreyRow("If Android says it's a restricted setting: App info › ⋮ › Allow restricted settings, then try again.")
-    ActionRow("Open App info") { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))) }
-}
-
-/** Which apps' notifications go to the Mac. None until you pick; common messengers first. */
-@Composable
-private fun ChooseAppsPage(back: () -> Unit) {
-    val ctx = LocalContext.current
-    var apps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
-    var on by remember { mutableStateOf(Phone.apps(ctx)) }
-    var query by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { apps = withContext(Dispatchers.IO) { Phone.launchable(ctx) } }
-    fun flip(p: String) { on = if (p in on) on - p else on + p; Phone.setApps(ctx, on) }
-    PushedScreen("Choose apps", back) {
-        Section(footer = "Notifications from the apps you turn on also show on your Mac.") { FieldRow(query, { query = it }, "Search") }
-        val list = apps ?: return@PushedScreen
-        val shown = list.filter { query.isBlank() || it.second.contains(query.trim(), ignoreCase = true) }
-        val (suggested, rest) = shown.partition { it.first in Relay.messengers }
-        if (suggested.isNotEmpty()) Section("Suggested") { suggested.forEach { (p, name) -> ToggleRow(name, null, p in on) { flip(p) } } }
-        Section("All apps") {
-            if (rest.isEmpty()) GreyRow("No apps match.")
-            rest.forEach { (p, name) -> ToggleRow(name, null, p in on) { flip(p) } }
-        }
-    }
-}
-
-private fun due(ms: Long, hasTime: Boolean): String {
-    val t = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
-    val day = DateTimeFormatter.ofPattern("EEE d").format(t)
-    return if (hasTime) "$day ${timeFmt.format(t)}" else day
-}
-
-@Composable
-private fun TasksSection(tasks: List<Task>) {
-    val ctx = LocalContext.current
-    var all by remember { mutableStateOf(false) }
-    var text by remember { mutableStateOf("") }
-    fun add() {
-        if (text.isBlank()) return
-        val p = QuickParse.parse(text, LocalDateTime.now())
-        LinkSync.queue(ctx, Sync.taskAdd(p.title, p.start?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli(), p.hasTime))
-        text = ""
-    }
-    Section("Tasks") {
-        if (tasks.isEmpty()) GreyRow("No tasks left.")
-        for (t in if (all) tasks else tasks.take(5)) {
-            val ring = C.text3
-            ListRow(
-                t.title, value = t.due?.let { due(it, t.hasTime) }, start = 4.dp,
-                leading = {
-                    Box(Modifier.size(48.dp).tap({ LinkSync.queue(ctx, Sync.taskDone(t.id)) }, Role.Checkbox, dim = true, label = "Done"), contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(22.dp).border(1.5.dp, ring, CircleShape))
-                    }
-                },
-            )
-        }
-        if (tasks.size > 5) ActionRow(if (all) "Show less" else "Show all ${tasks.size}") { all = !all }
-        FieldRow(text, { text = it }, "Add a task", onDone = ::add, action = "Add", actionColor = if (text.isNotBlank()) C.tint else null)
-    }
-}
-
 private val statuses = listOf("notStarted" to "Not started", "inProgress" to "In progress", "submitted" to "Submitted", "done" to "Done")
 private fun statusName(progress: String) = statuses.firstOrNull { it.first == progress }?.second ?: "Not started"
 
@@ -673,7 +502,7 @@ private fun DeadlinesSection(deadlines: List<Deadline>, push: (String) -> Unit) 
     val up = deadlines.filter { !it.done && it.due > now.toEpochMilli() }.sortedBy { it.due }
     val done = deadlines.count { it.done }
     Section("Deadlines") {
-        if (up.isEmpty()) GreyRow("No deadlines coming up.")
+        if (up.isEmpty()) EmptyRow("No deadlines coming up.")
         for (d in if (all) up else up.take(5)) DeadlineRow(d, Moodle.shortCountdown(Instant.ofEpochMilli(d.due), now), push)
         if (up.size > 5) ActionRow(if (all) "Show less" else "Show all ${up.size}") { all = !all }
         if (done > 0) ChevronRow("Completed", "$done") { push("done") }
@@ -720,7 +549,7 @@ private fun DoneDeadlinesPage(deadlines: List<Deadline>, push: (String) -> Unit,
     val done = deadlines.filter { it.done }.sortedByDescending { it.due }
     PushedScreen("Completed", back) {
         Section {
-            if (done.isEmpty()) GreyRow("Nothing completed yet.")
+            if (done.isEmpty()) EmptyRow("Nothing completed yet.")
             for (d in done) DeadlineRow(d, null, push)
         }
     }
@@ -750,67 +579,5 @@ private fun NewDeadlinePage(back: () -> Unit) {
             FieldRow(whenText, { whenText = it }, "When, like Friday 5pm", onDone = ::add)
         }
         FilledButton("Add deadline", enabled = title.isNotBlank() && due != null, onClick = ::add)
-    }
-}
-
-// "- 16 Nov 2026 at 15:20  call mum" → the time stamp and the words.
-private val inboxLine = Regex("^-\\s*(.+?\\bat\\s+\\d{1,2}:\\d{2})\\s+(.*)$")
-
-@Composable
-private fun NoteSection(inbox: List<String>) {
-    val ctx = LocalContext.current
-    var text by remember { mutableStateOf("") }
-    fun save() { if (text.isNotBlank()) { LinkSync.queue(ctx, Sync.note(text.trim())); text = "" } }
-    Section("Note") {
-        FieldRow(text, { text = it }, "Jot a note", onDone = ::save, action = "Add", actionColor = if (text.isNotBlank()) C.tint else null)
-        for (line in inbox.takeLast(3)) {
-            val m = inboxLine.find(line)
-            ListRow(m?.groupValues?.get(2) ?: line.removePrefix("- "), subtitle = m?.groupValues?.get(1), titleLines = 3)
-        }
-    }
-}
-
-/** A scanned or tapped link, shown before it's used. */
-@Composable
-private fun ConfirmLink(p: Link, replacing: Boolean) {
-    val ctx = LocalContext.current
-    TabScreen("Mac", "Link this phone?") {
-        Section(footer = if (replacing) "This replaces the Mac it's linked to now. Only link a code you just scanned from Deck on your Mac."
-                         else "Only link a code you just scanned from Deck on your Mac.") {
-            ListRow(p.name, subtitle = "Mailbox: ${p.host}")
-            ActionRow("Link") { LinkSync.toConfirm = null; LinkSync.open(ctx, p) }
-            ActionRow("Cancel", C.red) { LinkSync.toConfirm = null }
-        }
-    }
-}
-
-/** Not linked yet: paste or scan the link, and how to get it. */
-@Composable
-private fun LinkScreen(push: (String) -> Unit) {
-    val ctx = LocalContext.current
-    var text by remember { mutableStateOf("") }
-    fun link() { if (text.isNotBlank() && LinkSync.open(ctx, text)) text = "" }
-    TabScreen("Mac", "Not linked") {
-        Section(footer = "See your Mac's focus timer, tasks, deadlines and notes here.") {
-            ChevronRow("How to link") { push("linkHelp") }
-        }
-        Section(
-            "Link",
-            LinkSync.pasteProblem ?: "Scan the code on your Mac with the camera, or paste its link.",
-            if (LinkSync.pasteProblem != null) C.warn else C.text2,
-        ) {
-            FieldRow(text, { text = it; LinkSync.pasteProblem = null }, "deck://link?…", KeyboardType.Uri, onDone = ::link)
-            ActionRow("Link your Mac", enabled = text.isNotBlank(), onClick = ::link)
-        }
-    }
-}
-
-@Composable
-private fun LinkHelpPage(back: () -> Unit) = PushedScreen("Link your Mac", back) {
-    Section("On your Mac", "Your phone and Mac talk through a mailbox on your home server.") {
-        StepRow(1, "Open Deck › Settings › Phone.")
-        StepRow(2, "Set up the mailbox, once: paste the server link from your home server.")
-        StepRow(3, "Click Link a phone.")
-        StepRow(4, "Scan the code with this phone's camera, or paste the link on the Mac tab.")
     }
 }

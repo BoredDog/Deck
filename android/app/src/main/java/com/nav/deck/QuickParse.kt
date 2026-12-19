@@ -34,6 +34,9 @@ object QuickParse {
     private val monthDay = rx("$PRE\\b$MONTH\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b")
     private val numeric = rx("$PRE\\b(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d{2}))?\\b")
     private val weekday = rx("$PRE\\b(next\\s+)?$WEEKDAY\\b")
+    // "22nd", "on the 3rd": a day of the month without a month. Needs the suffix, so "at 22" stays a time.
+    private val ordinal = rx("$PRE\\b(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)\\b")
+    private val remindMe = rx("\\bremind\\s+me(?:\\s+to)?\\b")
     private val named = rx("$PRE\\b(noon|midday|midnight)\\b")
     private val ampm = rx("$PRE\\b(1[0-2]|0?[1-9])(?::?([0-5]\\d))?\\s*(a\\.?m\\.?|p\\.?m\\.?)(?![a-z])")
     private val clock = rx("$PRE\\b([01]?\\d|2[0-3]):([0-5]\\d)\\b")
@@ -74,8 +77,11 @@ object QuickParse {
         .trim(' ', ',', ';', '-', '.', ':', '!', '?')
         .replaceFirstChar { it.uppercase() }
 
+    /** "remind me (to) …" anywhere in the line: a reminder rather than an event. The phrase never reaches the title. */
+    fun isReminder(input: String) = remindMe.containsMatchIn(input)
+
     fun parse(input: String, now: LocalDateTime): Parsed {
-        val original = input.trim().replace(Regex("\\s+"), " ")
+        val original = remindMe.replace(input, " ").trim().replace(Regex("\\s+"), " ")
         val typed = original.split(' ')
         val fixed = typed.map { w -> token.replace(w) { fix(it.value) } }
         var text = " ${fixed.joinToString(" ")} "
@@ -109,6 +115,7 @@ object QuickParse {
                 if (g[3].isEmpty()) upcoming(today, g[2].toInt(), g[1].toInt())
                 else LocalDate.of(g[3].toInt().let { if (it < 100) 2000 + it else it }, g[2].toInt(), g[1].toInt())
             }
+            ?: take(ordinal) { g -> dayOfMonth(today, g[1].toInt()) }
             ?: take(weekday) { g ->
                 val dow = dayOfWeek(g[2])
                 if (g[1].isNotEmpty()) today.with(TemporalAdjusters.next(dow))
@@ -169,6 +176,15 @@ object QuickParse {
     private fun upcoming(today: LocalDate, month: Int, day: Int): LocalDate {
         val d = LocalDate.of(today.year, month, day)
         return if (d < today) d.plusYears(1) else d
+    }
+
+    /** The next `day` of a month from today: this month if it hasn't passed, else the next month that has that day. */
+    private fun dayOfMonth(today: LocalDate, day: Int): LocalDate? {
+        if (day !in 1..31) return null
+        var m = today.withDayOfMonth(1)
+        if (day < today.dayOfMonth) m = m.plusMonths(1)
+        while (day > m.lengthOfMonth()) m = m.plusMonths(1)
+        return m.withDayOfMonth(day)
     }
 
     private fun monthOf(s: String) = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")

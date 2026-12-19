@@ -5,6 +5,7 @@ struct HomeView: View {
     @Query(sort: \FocusSession.start) private var sessions: [FocusSession]
     @Query(sort: \Activity.date, order: .reverse) private var activity: [Activity]
     @Query private var classes: [ClassSlot]
+    @Query(filter: #Predicate<Deadline> { !$0.done }) private var openDeadlines: [Deadline]
     @ObservedObject private var planner = Planner.shared
     @ObservedObject private var downloads = Downloads.shared
     @ObservedObject private var music = NowPlaying.shared
@@ -194,9 +195,14 @@ struct HomeView: View {
         let total = activity.filter { $0.kind == "convert" }.reduce(Int64(0)) { $0 + $1.savedBytes }
         return Tile {
             TileLabel(text: "Made smaller")
-            Spacer()
-            BigNumber(text: bytes(total)).foregroundStyle(total > 0 ? C.lime : C.text)
-            Text(total > 0 ? "Delete the originals to free the space" : "Try Files → Make smaller").font(F.label).foregroundStyle(C.text2)
+            if total > 0 {
+                Spacer()
+                BigNumber(text: bytes(total)).foregroundStyle(C.lime)
+                Text("Delete the originals to free the space").font(F.label).foregroundStyle(C.text2)
+            } else {
+                Text("Nothing made smaller yet. Drop files on Files to shrink them.").font(F.body).foregroundStyle(C.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .onTapGesture { place = .files }
     }
@@ -243,14 +249,16 @@ struct HomeView: View {
     private var musicTile: some View { NowPlayingCard(height: 170) }
 
     private var activityTile: some View {
-        Tile {
-            TileLabel(text: "Recent activity")
-            if activity.isEmpty {
-                Text("Things you do in Deck show up here.").font(F.body).foregroundStyle(C.text2)
+        let shown = Array(Self.recentAlerts(activity, openDeadlines: openDeadlines.filter { $0.due > .now }.map(\.title)).prefix(6))
+        return Tile {
+            TileLabel(text: "Recent alerts")
+            if shown.isEmpty {
+                Text("No alerts this week").font(F.body).foregroundStyle(C.text2)
             }
-            ForEach(Array(activity.prefix(6).enumerated()), id: \.element.id) { i, a in
-                Row(divider: i < min(activity.count, 6) - 1) {
-                    Text(clock(a.date)).font(F.mono(11)).foregroundStyle(C.muted).frame(width: 44, alignment: .leading)
+            ForEach(Array(shown.enumerated()), id: \.element.id) { i, a in
+                Row(divider: i < shown.count - 1) {
+                    Text(Calendar.current.isDateInToday(a.date) ? clock(a.date) : a.date.formatted(.dateTime.day().month(.abbreviated)) + " · " + clock(a.date))
+                        .font(F.mono(11)).foregroundStyle(C.muted).fixedSize().frame(minWidth: 44, alignment: .leading)
                     Text(a.text).font(F.body).lineLimit(1)
                     Spacer()
                     if a.savedBytes > 0 { Text("−\(bytes(a.savedBytes))").font(F.mono(11)).foregroundStyle(C.lime) }
@@ -258,5 +266,17 @@ struct HomeView: View {
             }
         }
         .onTapGesture { place = .inbox }
+    }
+
+    /// The last 7 days, without deadline reminders ("1 day left: X, …") whose deadline is done or already past.
+    static func recentAlerts(_ all: [Activity], openDeadlines: [String], now: Date = .now) -> [Activity] {
+        let week = now.addingTimeInterval(-7 * 86400)
+        return all.filter { a in
+            guard a.date >= week else { return false }
+            guard a.kind == "task", let colon = a.text.range(of: ": "),
+                  a.text.hasPrefix("1 day left") || a.text.hasPrefix("2 hours left") else { return true }
+            let rest = a.text[colon.upperBound...]
+            return openDeadlines.contains { rest.hasPrefix($0 + ",") }
+        }
     }
 }

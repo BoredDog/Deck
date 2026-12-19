@@ -14,7 +14,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 
-data class Cal(val id: Long, val name: String, val accountType: String, val accountName: String = "") {
+data class Cal(val id: Long, val name: String, val accountType: String, val accountName: String = "", val color: Int? = null) {
     /** Outlook's Android app syncs under a Microsoft account type; Exchange covers the built-in client. */
     val isOutlook get() = accountType.lowercase().let { "outlook" in it || "microsoft" in it || "exchange" in it }
     /** "Outlook", "Outlook · Birthdays", "Google · boredcat1@gmail.com". */
@@ -25,7 +25,11 @@ data class Cal(val id: Long, val name: String, val accountType: String, val acco
     }
 }
 
-data class Happening(val title: String, val begin: Instant, val end: Instant, val allDay: Boolean)
+/** An event in Today's schedule. `eventId` is the phone's calendar row (tap opens it); null for one from the Mac. */
+data class Happening(
+    val title: String, val begin: Instant, val end: Instant, val allDay: Boolean,
+    val calendar: String = "", val color: Int? = null, val eventId: Long? = null,
+)
 
 /** Android's own calendar database: Outlook events go in through it, and the phone-only Moodle calendar lives in it. */
 class CalendarStore(private val cr: ContentResolver) {
@@ -46,13 +50,13 @@ class CalendarStore(private val cr: ContentResolver) {
     fun writable(): List<Cal> {
         val out = mutableListOf<Cal>()
         cr.query(
-            Calendars.CONTENT_URI, arrayOf(Calendars._ID, Calendars.CALENDAR_DISPLAY_NAME, Calendars.ACCOUNT_TYPE, Calendars.ACCOUNT_NAME),
+            Calendars.CONTENT_URI, arrayOf(Calendars._ID, Calendars.CALENDAR_DISPLAY_NAME, Calendars.ACCOUNT_TYPE, Calendars.ACCOUNT_NAME, Calendars.CALENDAR_COLOR),
             "${Calendars.CALENDAR_ACCESS_LEVEL} >= ? AND ${Calendars.VISIBLE} = 1", arrayOf("${Calendars.CAL_ACCESS_CONTRIBUTOR}"), null,
         )?.use { c ->
             while (c.moveToNext()) {
                 // Phone-only calendars (Deck's deadlines, the phone's "local account") never sync anywhere: a trap for quick add.
                 if (c.getString(2) == CalendarContract.ACCOUNT_TYPE_LOCAL) continue
-                out += Cal(c.getLong(0), c.getString(1) ?: "Calendar", c.getString(2) ?: "", c.getString(3) ?: "")
+                out += Cal(c.getLong(0), c.getString(1) ?: "Calendar", c.getString(2) ?: "", c.getString(3) ?: "", if (c.isNull(4)) null else c.getInt(4))
             }
         }
         return out
@@ -89,18 +93,31 @@ class CalendarStore(private val cr: ContentResolver) {
         return true
     }
 
-    /** Today's and tomorrow's events that haven't ended, from every calendar except Moodle's. */
+    /**
+     * Today's and tomorrow's events that haven't ended, read live from Android's calendar every time (Deck keeps no copy).
+     * Only visible calendars that sync somewhere: phone-only ones (Deck's deadlines, the phone's "local account") are
+     * left out, as an event there never reaches Outlook and deleting it in Outlook can't remove it. Cancelled events
+     * (how Exchange often deletes a meeting) are left out too.
+     */
     fun upcoming(now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): List<Happening> {
         val from = LocalDate.now(zone).atStartOfDay(zone).toInstant()
         val to = LocalDate.now(zone).plusDays(2).atStartOfDay(zone).toInstant()
         val uri = Instances.CONTENT_URI.buildUpon().also {
             ContentUris.appendId(it, from.toEpochMilli()); ContentUris.appendId(it, to.toEpochMilli())
         }.build()
-        val moodle = moodleCalendar()
+        val cals = mutableMapOf<Long, Cal>()
+        cr.query(Calendars.CONTENT_URI, arrayOf(Calendars._ID, Calendars.CALENDAR_DISPLAY_NAME, Calendars.ACCOUNT_TYPE, Calendars.ACCOUNT_NAME),
+            "${Calendars.VISIBLE} = 1 AND ${Calendars.ACCOUNT_TYPE} != ?", arrayOf(CalendarContract.ACCOUNT_TYPE_LOCAL), null)?.use { c ->
+            while (c.moveToNext()) cals[c.getLong(0)] = Cal(c.getLong(0), c.getString(1) ?: "Calendar", c.getString(2) ?: "", c.getString(3) ?: "")
+        }
         val out = mutableListOf<Happening>()
-        cr.query(uri, arrayOf(Instances.TITLE, Instances.BEGIN, Instances.END, Instances.ALL_DAY, Instances.CALENDAR_ID), null, null, "${Instances.BEGIN} ASC")?.use { c ->
+        cr.query(
+            uri, arrayOf(Instances.TITLE, Instances.BEGIN, Instances.END, Instances.ALL_DAY, Instances.CALENDAR_ID, Instances.DISPLAY_COLOR, Instances.EVENT_ID, Instances.STATUS),
+            null, null, "${Instances.BEGIN} ASC",
+        )?.use { c ->
             while (c.moveToNext()) {
-                if (c.getLong(4) == moodle) continue
+                val cal = cals[c.getLong(4)] ?: continue
+                if (!c.isNull(7) && c.getInt(7) == Events.STATUS_CANCELED) continue
                 val allDay = c.getInt(3) == 1
                 var begin = Instant.ofEpochMilli(c.getLong(1))
                 var end = Instant.ofEpochMilli(c.getLong(2))
@@ -108,7 +125,10 @@ class CalendarStore(private val cr: ContentResolver) {
                     begin = begin.atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay(zone).toInstant()
                     end = end.atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay(zone).toInstant()
                 }
-                if (end > now && begin < to) out += Happening(c.getString(0)?.ifBlank { null } ?: "(No title)", begin, end, allDay)
+                if (end > now && begin < to) out += Happening(
+                    c.getString(0)?.ifBlank { null } ?: "(No title)", begin, end, allDay,
+                    cal.label, if (c.isNull(5)) null else c.getInt(5), c.getLong(6),
+                )
             }
         }
         return out

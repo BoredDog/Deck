@@ -13,6 +13,30 @@ final class PhoneNotesTests: XCTestCase {
         XCTAssertEqual(QuickAdd.parse("remind me buy milk", now: Date()).title, "Buy milk")
     }
 
+    func testOrdinalDayWithoutAMonth() {
+        let cal = Calendar.current
+        let now = cal.date(from: DateComponents(year: 2026, month: 11, day: 16, hour: 10))!
+        let p = QuickAdd.parse("dinner on 22nd 8pm", now: now)
+        XCTAssertEqual(p.title, "Dinner")
+        XCTAssertTrue(p.hasTime)
+        XCTAssertEqual(p.date, cal.date(from: DateComponents(year: 2026, month: 11, day: 22, hour: 20)))
+        let bins = QuickAdd.parse("bins the 3rd", now: now)
+        XCTAssertEqual(bins.date, cal.date(from: DateComponents(year: 2026, month: 12, day: 3)), "past this month: next month")
+        XCTAssertFalse(bins.hasTime)
+        XCTAssertEqual(bins.title, "Bins")
+        XCTAssertEqual(QuickAdd.parse("party on the 31st", now: now).date, cal.date(from: DateComponents(year: 2026, month: 12, day: 31)),
+                       "November has no 31st")
+        XCTAssertEqual(QuickAdd.dayOfMonth(16, from: now, cal: cal), cal.date(from: DateComponents(year: 2026, month: 11, day: 16)))
+    }
+
+    func testSnapshotCarriesEvents() {
+        let e: [String: Any] = ["title": "Talk", "start": 1, "end": 2, "allDay": false, "calendar": "Work", "color": "#FF8800"]
+        let s = Link.snapshot(now: .now, mac: "Mac", tasks: [], deadlines: [], inbox: "",
+                              focus: .init(running: false, paused: false, rest: false, remaining: 0), sessions: [], events: [e])
+        XCTAssertEqual((s["events"] as? [[String: Any]])?.first?["title"] as? String, "Talk")
+        XCTAssertEqual(Link.hex(red: 1, green: 0.5, blue: 0), "#FF8000")
+    }
+
     func testConflictRule() {
         XCTAssertFalse(PhoneNotes.conflict(modified: 1000, base: 1000, phoneWrote: nil), "unchanged since the phone's copy")
         XCTAssertTrue(PhoneNotes.conflict(modified: 2000, base: 1000, phoneWrote: nil), "changed on the Mac since")

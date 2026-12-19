@@ -5,7 +5,9 @@ Writes:
   out/doc_corners_fp16.tflite   FP16 weights, end-to-end (NMS-free) output  <- ship this
   out/doc_corners_fp32.tflite   same graph, FP32 weights (fallback)
   out/doc_corners_int8.tflite   optional (--int8): INT8, raw (not end-to-end) output
-  out/metrics.json, out/model_card.md
+  out/metrics.json, out/model_card.md  (incl. a confidence-threshold sweep and a recommended phone threshold)
+
+--init PATH fine-tunes from earlier weights (run 2: runs/doc320/weights/best.pt) instead of yolo26n-pose.pt.
 
 Stops cleanly (exit code 3, resumable) if the GPU reaches 85 C or a UPS reports it is on battery.
 Re-running resumes from the last finished epoch.
@@ -28,6 +30,8 @@ from make_dataset import order_corners  # noqa: E402  same corner order as the l
 
 BASE_WEIGHTS = "yolo26n-pose.pt"
 STOP_C = 85
+THRESHOLDS = (0.25, 0.3, 0.4, 0.5)
+MAX_FP = 0.01  # recommended threshold: best real-photo success with <= 1% false positives on synthetic negatives
 
 
 # ---------------------------------------------------------------- safety watchdog
@@ -128,16 +132,24 @@ def pt_predictor(model, s):
     return predict
 
 
-def evaluate(predict, root, split, limit=None, thr=0.5):
-    """Corner error (px and % of image diagonal) and success rate (all 4 corners within 2% of the diagonal)."""
-    labels = sorted((Path(root) / "labels" / split).glob("*.txt"))[:limit]
-    errs, errs_pct, errs_doc, ok, full, neg, fp, det, pos = [], [], [], 0, 0, 0, 0, 0, 0
-    for f in labels:
+def predict_all(predict, root, split, limit=None):
+    """Run the model once per image: [(W, H, conf, keypoints, label tokens)]."""
+    rows = []
+    for f in sorted((Path(root) / "labels" / split).glob("*.txt"))[:limit]:
         im = cv2.imread(str(Path(root) / "images" / split / (f.stem + ".jpg")))
-        H, W = im.shape[:2]
+        rows.append((im.shape[1], im.shape[0], *predict(im), f.read_text().split()))
+    return rows
+
+
+def evaluate(predict, root, split, limit=None, thr=0.5):
+    return score(predict_all(predict, root, split, limit), thr)
+
+
+def score(rows, thr):
+    """Corner error (px and % of image diagonal) and success rate (all 4 corners within 2% of the diagonal)."""
+    errs, errs_pct, errs_doc, ok, full, neg, fp, det, pos = [], [], [], 0, 0, 0, 0, 0, 0
+    for W, H, conf, kp, line in rows:
         diag = float(np.hypot(W, H))
-        conf, kp = predict(im)
-        line = f.read_text().split()
         if not line:
             neg += 1
             fp += conf >= thr
@@ -160,7 +172,7 @@ def evaluate(predict, root, split, limit=None, thr=0.5):
     e = np.array(errs) if errs else np.array([np.nan])
     p = np.array(errs_pct) if errs_pct else np.array([np.nan])
     return {
-        "images": len(labels), "documents": pos, "negatives": neg, "conf_threshold": thr,
+        "images": len(rows), "documents": pos, "negatives": neg, "conf_threshold": thr,
         "detection_rate": round(det / max(pos, 1), 4),
         "false_positive_rate": round(fp / max(neg, 1), 4) if neg else None,
         "corner_error_px": {"mean": round(float(np.nanmean(e)), 2), "median": round(float(np.nanmedian(e)), 2),
@@ -171,12 +183,31 @@ def evaluate(predict, root, split, limit=None, thr=0.5):
     }
 
 
+def sweep(rows_val, rows_real):
+    """Per threshold: real-photo detection and success, false positives on synthetic negatives."""
+    out = {}
+    for t in THRESHOLDS:
+        v = score(rows_val, t)
+        out[str(t)] = {"val_false_positive_rate": v["false_positive_rate"], "val_success_rate_2pct": v["success_rate_2pct"]}
+        if rows_real:
+            r = score(rows_real, t)
+            out[str(t)].update(val_real_detection_rate=r["detection_rate"], val_real_success_rate_2pct=r["success_rate_2pct"])
+    return out
+
+
+def recommend(sw):
+    """Highest real-photo success (synthetic val if no real photos) among thresholds with FP <= MAX_FP; ties -> higher."""
+    key = "val_real_success_rate_2pct" if "val_real_success_rate_2pct" in sw[str(THRESHOLDS[0])] else "val_success_rate_2pct"
+    ok = [t for t in THRESHOLDS if (sw[str(t)]["val_false_positive_rate"] or 0) <= MAX_FP] or [max(THRESHOLDS)]
+    return max(ok, key=lambda t: (sw[str(t)][key], t))
+
+
 # ---------------------------------------------------------------- training
 
 def train(args, s, guard):
     from ultralytics import YOLO
     import torch
-    run = Path(args.project).resolve() / f"doc{s}"
+    run = Path(args.project).resolve() / f"doc{s}{args.name_suffix}"
     last = run / "weights" / "last.pt"
     if (run / "DONE").exists():
         print(f"[train] {s}px already trained: {run}")
@@ -185,11 +216,14 @@ def train(args, s, guard):
         print(f"[train] resuming {last}")
         model, kw = YOLO(str(last)), {"resume": True}
     else:
-        model = YOLO(BASE_WEIGHTS)
-        kw = dict(data=args.data, imgsz=s, epochs=args.epochs, patience=15, batch=args.batch, workers=args.workers,
-                  project=str(run.parent), name=run.name, exist_ok=True, cos_lr=True, close_mosaic=15, mosaic=0.5,
+        print(f"[train] starting from {args.init}")
+        model = YOLO(args.init)
+        kw = dict(data=args.data, imgsz=s, epochs=args.epochs, patience=args.patience, batch=args.batch, workers=args.workers,
+                  project=str(run.parent), name=run.name, exist_ok=True, cos_lr=True, close_mosaic=min(15, args.epochs // 4), mosaic=0.5,
                   fliplr=0.0, flipud=0.0, degrees=0.0, shear=0.0, perspective=0.0,  # labels are geometric: no flips/rotations
                   scale=0.3, translate=0.1, hsv_s=0.5, seed=0, deterministic=False, plots=True)
+        if args.init != BASE_WEIGHTS:  # fine-tune: 'auto' would pick lr 0.01; start gentler from trained weights
+            kw.update(optimizer="SGD", lr0=0.005, warmup_epochs=1)
 
     def check(trainer):
         if guard.reason:
@@ -233,7 +267,8 @@ def export(best, s, data, out, int8):
 
 MODEL_CARD = """# Deck document-corner detector
 
-- Base: Ultralytics `{base}` (YOLO26 nano pose), fine-tuned on synthetic documents ({data_note}).
+- Base: `{base}` (YOLO26 nano pose), fine-tuned on synthetic documents plus real SmartDoc frames ({data_note}).
+- Real photos: {split_note}
 - Class: `document` (one). Keypoints: 4 page corners, order **TL, TR, BR, BL** (geometric: clockwise on screen,
   starting at the corner with the smallest x+y).
 - Licence: weights derived from Ultralytics YOLO26 (AGPL-3.0, or an Ultralytics Enterprise licence).
@@ -261,6 +296,15 @@ Each row = 18 floats in **input-pixel** coordinates (0..{s}):
 
 Undo the letterbox: `x_frame = (x - padLeft) / scale`, `y_frame = (y - padTop) / scale`.
 {int8_note}
+## Confidence threshold for the phone: **{thr}**
+Exploratory. Chosen on val_real itself (highest real-photo success with <= 1% false positives on synthetic
+negatives), so the numbers at that threshold are slightly optimistic. Synthetic negatives are only a rough
+stand-in for real "no page" scenes.
+
+| conf | val_real detected | val_real success (2%) | synthetic val false positives |
+|---|---|---|---|
+{sweep}
+{baseline}
 ## Measured (synthetic val, real-photo val_real, conf >= 0.5)
 ```
 {metrics}
@@ -280,6 +324,9 @@ def main():
     ap.add_argument("--project", default="runs")
     ap.add_argument("--out", default="out")
     ap.add_argument("--int8", action="store_true", help="also export an INT8 model (raw output, see model card)")
+    ap.add_argument("--init", default=BASE_WEIGHTS, help="starting weights (e.g. an earlier run's best.pt)")
+    ap.add_argument("--name-suffix", default="", help="run folder = doc<imgsz><suffix> (e.g. _v2)")
+    ap.add_argument("--patience", type=int, default=15, help="early stop after this many flat epochs")
     a = ap.parse_args()
     a.workers = min(a.workers, 4)
     out = Path(a.out).resolve(); out.mkdir(parents=True, exist_ok=True)
@@ -301,9 +348,12 @@ def main():
         for s in sizes:
             run = train(a, s, guard)
             model = YOLO(str(run / "weights" / "best.pt"))
-            m = {"val": evaluate(pt_predictor(model, s), root, "val")}
+            rows_val = predict_all(pt_predictor(model, s), root, "val")
+            rows_real = predict_all(pt_predictor(model, s), root, "val_real") if has_real else []
+            m = {"val": score(rows_val, 0.5)}
             if has_real:
-                m["val_real"] = evaluate(pt_predictor(model, s), root, "val_real")
+                m["val_real"] = score(rows_real, 0.5)
+            m["threshold_sweep"] = sweep(rows_val, rows_real)
             results[s] = {"run": str(run), "pt": m}
             print(f"[eval] {s}px: {json.dumps(m)}", flush=True)
     except GuardStop as e:
@@ -316,6 +366,13 @@ def main():
     if len(sizes) > 1 and results[384]["pt"][key]["success_rate_2pct"] >= results[s]["pt"][key]["success_rate_2pct"] + 0.02:
         s = 384  # only worth ~45% more phone compute if clearly better
     best = Path(results[s]["run"]) / "weights" / "best.pt"
+    thr = recommend(results[s]["pt"]["threshold_sweep"])
+    baseline = None
+    if a.init != BASE_WEIGHTS:  # the starting model on the same data, so run 2 has a fair comparison
+        bm = YOLO(a.init)
+        baseline = {"weights": a.init, "threshold_sweep": sweep(predict_all(pt_predictor(bm, s), root, "val"),
+                                                                 predict_all(pt_predictor(bm, s), root, "val_real") if has_real else [])}
+        print(f"[eval] starting weights: {json.dumps(baseline)}", flush=True)
     files = export(best, s, a.data, out, a.int8)
 
     shapes, tfl = {}, {}
@@ -330,16 +387,33 @@ def main():
                 raise
             print(f"[export] {f.name} does not run ({e}); removed", flush=True)
             f.unlink(); files.pop(k); shapes.pop(k, None)
-    metrics = {"chosen_imgsz": s, "base_weights": BASE_WEIGHTS, "sizes": results, "tflite": tfl, "tensors": shapes,
-               "note": "val = synthetic (exploratory); val_real = real photos (SmartDoc 2015 and/or your own)."}
+    src = json.loads((root / "sources.json").read_text()) if (root / "sources.json").exists() else {}
+    metrics = {"chosen_imgsz": s, "base_weights": a.init, "recommended_conf_threshold": thr,
+               "recommendation_rule": f"highest val_real success_rate_2pct with synthetic-negative FP <= {MAX_FP}; "
+                                      "picked on val_real, so exploratory",
+               "smartdoc_split": src.get("smartdoc_split"),
+               "baseline_start_weights": baseline, "sizes": results, "tflite": tfl, "tensors": shapes,
+               "note": "All exploratory. val = synthetic; val_real = real photos: SmartDoc 2015 frames from backgrounds "
+                       "never used in training (same 6 documents as training, so optimistic for new documents), "
+                       "plus your own photos if added."}
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
 
     main_k = "fp16" if "fp16" in shapes else "fp32"
     sh = shapes[main_k]
     import yaml
-    used = json.loads((root / "sources.json").read_text())["used"] if (root / "sources.json").exists() else []
+    used = src.get("used", [])
+    sp = src.get("smartdoc_split")
+    sw = results[s]["pt"]["threshold_sweep"]
+    row = lambda t, d: f"| {t} | {d.get('val_real_detection_rate', '-')} | {d.get('val_real_success_rate_2pct', '-')} | {d['val_false_positive_rate']} |"
     card = MODEL_CARD.format(
-        base=BASE_WEIGHTS, data_note=", ".join(used) or "procedural only", s=s,
+        base=a.init, data_note=", ".join(used) or "procedural only", s=s, thr=thr,
+        split_note=(f"SmartDoc 2015 split by background. Train: {sp['train']} frames from {', '.join(sp['train_backgrounds'])}. "
+                    f"val_real: {sp['val_real']} frames from {', '.join(sp['val_backgrounds'])} (never trained on; "
+                    "same 6 documents, so optimistic for new documents).") if sp else "none in training.",
+        sweep="\n".join(row(t, d) for t, d in sw.items()),
+        baseline=("\nStarting weights (`%s`) on the same data, for comparison:\n\n| conf | val_real detected | val_real success (2%%) "
+                  "| synthetic val false positives |\n|---|---|---|---|\n%s\n" % (
+                      baseline["weights"], "\n".join(row(t, d) for t, d in baseline["threshold_sweep"].items()))) if baseline else "",
         files="\n".join(f"- `{f.name}` ({f.stat().st_size / 1e6:.1f} MB)" for f in files.values()),
         inp_shape=sh["input"]["shape"], inp_dtype=sh["input"]["dtype"],
         layout="NCHW (planar: all R, then all G, then all B)" if sh["input"]["shape"][1] == 3 else "NHWC (interleaved RGB)",

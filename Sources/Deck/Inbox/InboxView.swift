@@ -13,6 +13,7 @@ enum InboxModels { static let all: [any PersistentModel.Type] = [] }
 
     static func deliver(_ a: Activity) {
         startWatching()
+        Island.shared.logged(kind: a.kind, text: a.text)   // the pill does its own focus filtering
         if holds(urgent: a.urgent, focusing: FocusTimer.shared.focusing) { held.append(a.kind); return }
         notify(a.text, file: a.fileURL)
     }

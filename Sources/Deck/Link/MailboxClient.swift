@@ -151,7 +151,12 @@ import SwiftData
             requestNotes()
             Companion.shared.receive(m.type, plain)
             guard m.type == "ops", let ops = m.ops else { continue }
-            for op in Link.fresh(ops, seen: &seenOps) { Link.apply(op) }
+            for op in Link.fresh(ops, seen: &seenOps) {
+                // A note op always gets a fresh `notes` back, even when nothing changed (a delete ignored because the
+                // note changed here): only that message clears the phone's pending edit.
+                if case .noteSave = op { notesHash = nil } else if case .noteDelete = op { notesHash = nil }
+                Link.apply(op)
+            }
         }
         Companion.shared.flush()
         d.set(seenMessages, forKey: Self.messagesKey)

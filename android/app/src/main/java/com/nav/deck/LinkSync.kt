@@ -115,14 +115,17 @@ object LinkSync {
         prefs(c).edit().apply { for (k in listOf("Url", "Token", "Key", "Name", "Heard")) remove("link$k") }.remove("smsHash").apply()
         synchronized(files) { for (f in dropped) File(c.filesDir, f).delete() }
         if (calendarAllowed(c)) scope.launch { CalendarStore(c.contentResolver).removeMoodle() }
+        Alarms.plan(c, emptyList())
         problem = null
         changed()
+        val app = c.applicationContext
+        scope.launch { DeckWidget.update(app) }
     }
 
     // MARK: queue and snapshot files
 
     // The outbox may hold notifications and texts meant for the old Mac, so it goes with the link.
-    private val dropped = listOf("snapshot.json", "seen.json", "outbox.json")
+    private val dropped = listOf("snapshot.json", "seen.json", "outbox.json", "notes.json")
 
     private fun read(c: Context, name: String) = File(c.filesDir, name).takeIf { it.exists() }?.readText()
 
@@ -141,6 +144,11 @@ object LinkSync {
 
     /** The snapshot with your ops on top (see `Sync.shown`). Null until the Mac has answered once: empty tiles would look like "nothing to do". */
     fun view(c: Context): Snapshot? = snapshot(c)?.with(ops(c))
+
+    /** The Mac's notes with your unconfirmed edits on top. Null until the Mac has sent them once. */
+    fun notes(c: Context): List<Note>? = synchronized(files) {
+        runCatching { read(c, "notes.json")?.let(Notes::parse) }.getOrNull()
+    }?.let { Notes.sorted(Notes.view(it, ops(c))) }
 
     /** Companion messages (notifications, texts, shares) waiting to go, oldest first: `{"slot", "m": message}`. */
     fun outbox(c: Context): List<JSONObject> = synchronized(files) {
@@ -185,9 +193,21 @@ object LinkSync {
 
     /** Queues a change and sends it after `wait` ms; another change in that time pushes the send back. */
     fun queue(c: Context, op: JSONObject, wait: Long = 1000) {
-        synchronized(files) { write(c, "ops.json", JSONArray(ops(c) + op).toString()) }
+        synchronized(files) { write(c, "ops.json", JSONArray(Sync.enqueue(ops(c), op)).toString()) }
         changed()
         kick(c, wait)
+    }
+
+    /** Takes back an op the Mac hasn't been sent yet (Undo). False if it already went. */
+    fun unqueue(c: Context, id: String): Boolean {
+        val gone = synchronized(files) {
+            val q = ops(c)
+            val kept = q.filterNot { it.getString("id") == id && !it.has("sent") }
+            if (kept.size != q.size) write(c, "ops.json", JSONArray(kept).toString())
+            kept.size != q.size
+        }
+        if (gone) changed()
+        return gone
     }
 
     /**
@@ -305,10 +325,18 @@ object LinkSync {
                 write(c, "snapshot.json", text)
                 write(c, "ops.json", JSONArray(Sync.shown(ops(c), snap.at)).toString())
             }
+            messages.lastOrNull { it.optString("type") == "notes" }?.takeIf { runCatching { Notes.parse(it.toString()) }.isSuccess }?.let {
+                write(c, "notes.json", it.toString())
+                write(c, "ops.json", JSONArray(Sync.shown(ops(c), it.optLong("at"), notes = true)).toString())
+            }
             write(c, "seen.json", JSONArray(Mailbox.remember(seen, messages)).toString())
             Triple(last, snap, messages)
         }
-        for (m in messages) if (m.optString("type") != "snapshot") runCatching { Phone.handle(c, m) }
+        for (m in messages) if (m.optString("type") !in setOf("snapshot", "notes")) runCatching { Phone.handle(c, m) }
+        if (snap != null) {
+            runCatching { Alarms.plan(c, snap.with(ops(c)).tasks) }
+            DeckWidget.update(c)
+        }
         if (snap != null && calendarAllowed(c)) runCatching {
             val store = CalendarStore(c.contentResolver)
             store.apply(snap.plan(store.deadlines(), Instant.now()))

@@ -1,6 +1,11 @@
 package com.nav.deck
 
+import android.Manifest
 import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,10 +20,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,11 +39,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Scan tab: the scanner button and recent scans; "scan:<id>" pushes a scan's page. */
+/** Scan tab: the scanner button and recent scans; "scan:<id>" pushes a scan's page, "training" Improve page detection. */
 @Composable
 fun ScanTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Unit) {
     if (page != null && page.startsWith("scan:")) return ScanPage(page.removePrefix("scan:"), back)
+    if (page == "training") return TrainingPage(back)
     val ctx = LocalContext.current
+    fun camOk() = ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    var camera by rememberSaveable { mutableStateOf(false) }
+    // Explain first: the camera section shows before Android asks.
+    var explain by remember { mutableStateOf(false) }
+    var asked by remember { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        asked = true
+        if (ok) { explain = false; ScanPages.clear(ctx); camera = true }
+    }
+    LaunchedEffect(resumes) { if (explain && camOk()) explain = false }
+    fun scan() {
+        if (camOk()) { ScanPages.clear(ctx); camera = true } else explain = true
+    }
+    if (camera) ScanCamera({ camera = false }) { id -> camera = false; push("scan:$id") }
     val scope = rememberCoroutineScope()
     var problem by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -61,10 +83,24 @@ fun ScanTab(resumes: Int, page: String?, push: (String) -> Unit, back: () -> Uni
     }
 
     TabScreen("Scan", "Documents to PDF, with their text") {
-        FilledButton(if (saving) "Saving…" else "Scan document", enabled = !saving, onClick = ::start)
+        FilledButton(if (saving) "Saving…" else "Scan document", enabled = !saving, onClick = ::scan)
+        if (explain) Section(
+            "Camera",
+            if (!asked) "Deck's scanner uses the camera to find the page's edges, on this phone. Your photos go nowhere else."
+            else "Android didn't give access. Turn on Camera in Deck's settings.",
+        ) {
+            if (!asked) ActionRow("Allow camera") { ask.launch(Manifest.permission.CAMERA) }
+            else ActionRow("Open Deck's settings") {
+                ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)))
+            }
+        }
+        Section {
+            ActionRow("Use Google's scanner", enabled = !saving, onClick = ::start)
+            ChevronRow("Improve page detection", if (Training.on(ctx)) "On" else "Off") { push("training") }
+        }
         problem?.let { Txt(it, F.foot, Modifier.padding(start = 32.dp, end = 32.dp, top = 7.dp), C.warn) }
         Section("Recent", "Scans stay on this phone. Deck keeps the last ${ScanPlan.KEEP}.") {
-            if (scans.isEmpty()) GreyRow("No scans yet.")
+            if (scans.isEmpty()) EmptyRow("No scans yet.")
             for (s in scans) ListRow(
                 s.name, subtitle = ScanPlan.pages(s.pages.size), value = BackupPlan.bytes(s.pdf.length()),
                 chevron = true, onClick = { push("scan:${s.id}") },
@@ -123,6 +159,37 @@ private fun ScanPage(id: String, back: () -> Unit) {
         Section {
             ActionRow(if (deleting) "Tap again to delete" else "Delete", C.red) {
                 if (!deleting) deleting = true else { Scans.delete(s); back() }
+            }
+        }
+    }
+}
+
+/** "Improve page detection": opt-in examples for retraining Deck's page finder, kept on this phone. */
+@Composable
+private fun TrainingPage(back: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var on by remember { mutableStateOf(Training.on(ctx)) }
+    var changes by remember { mutableIntStateOf(0) }
+    val count by produceState(0 to 0, changes) { value = withContext(Dispatchers.IO) { Training.count(ctx) } }
+    var said by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf(false) }
+    LaunchedEffect(said) { if (said != null) { delay(2500); said = null } }
+    LaunchedEffect(deleting) { if (deleting) { delay(3000); deleting = false } }
+
+    PushedScreen("Improve page detection", back) {
+        Section(footer = "Saves your scan photos and the corners you set, on this phone only, to retrain Deck's page finder.") {
+            ToggleRow("Learn from my corrections", null, on) { on = !on; Training.setOn(ctx, on) }
+        }
+        val (n, fixed) = count
+        Section("Examples", said ?: "Deck keeps the newest ${TrainPlan.KEEP}.") {
+            ListRow("$n examples · $fixed corrected")
+            ActionRow("Back up to home server", enabled = n > 0) {
+                scope.launch { said = withContext(Dispatchers.IO) { runCatching { Training.backUp(ctx) }.getOrElse { "Couldn't do that. Try again." } } }
+            }
+            ActionRow(if (deleting) "Tap again to delete all" else "Delete all", C.red, enabled = n > 0) {
+                if (!deleting) deleting = true
+                else scope.launch { withContext(Dispatchers.IO) { Training.deleteAll(ctx) }; deleting = false; changes++ }
             }
         }
     }

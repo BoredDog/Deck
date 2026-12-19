@@ -106,7 +106,7 @@ class TunerService : Service() {
             combine(settings.state, TunerState.outputDevice) { s, device -> device to s.profileFor(device) }
                 .distinctUntilChanged { a, b -> a.first == b.first }
                 .collect { (device, profile) ->
-                    val preset = settings.state.value.presetById(profile.presetId)?.name ?: "Custom"
+                    val preset = settings.state.value.presetFor(profile)?.name ?: "Custom"
                     DebugLog.i(TAG, "Profile for ${device.name}: $preset, boost +${profile.boostDb} dB")
                 }
         }

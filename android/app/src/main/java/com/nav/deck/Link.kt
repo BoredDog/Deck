@@ -129,6 +129,18 @@ object Sync {
     /** `toggle`, `next` or `previous`. */
     fun media(action: String) = op("media.$action")
     fun volume(value: Int) = op("media.volume", "value" to value)
+    /** `id` null with a `local` id for a note made on the phone; `base` is the note's `modified` when you started editing. */
+    fun noteSave(id: String?, local: String?, folder: String, title: String, body: String, base: Long) =
+        op("note.save", "noteId" to id, "local" to local, "folder" to folder, "title" to title, "body" to body, "base" to base)
+    fun noteDelete(id: String?, local: String?, base: Long) = op("note.delete", "noteId" to id, "local" to local, "base" to base)
+
+    /** Adds `op` to the queue. An unsent save of the same note is replaced, so autosave doesn't pile up versions. */
+    fun enqueue(queue: List<JSONObject>, op: JSONObject): List<JSONObject> {
+        fun JSONObject.k(f: String) = if (isNull(f)) "" else optString(f)
+        fun same(o: JSONObject) = op.optString("type") == "note.save" && o.optString("type") == "note.save" && !o.has("sent") &&
+            o.k("noteId") == op.k("noteId") && o.k("local") == op.k("local")
+        return queue.filterNot(::same) + op
+    }
 
     /** Not yet taken by the Mac. */
     fun unsent(queue: List<JSONObject>) = queue.filter { !it.has("sent") }
@@ -140,7 +152,9 @@ object Sync {
     }
 
     /** Drops sent ops once a snapshot built after they went out arrives: it already shows them, so nothing flickers back. */
-    fun shown(queue: List<JSONObject>, snapshotAt: Long) = queue.filter { !it.has("sent") || it.getLong("sent") >= snapshotAt }
+    /** Note ops are dropped by the `notes` message instead (`notes` = true), as notes travel in their own message. */
+    fun shown(queue: List<JSONObject>, snapshotAt: Long, notes: Boolean = false) =
+        queue.filter { !it.has("sent") || it.getLong("sent") >= snapshotAt || it.optString("type").startsWith("note.") != notes }
 
     fun list(a: JSONArray?): List<JSONObject> = if (a == null) emptyList() else List(a.length()) { a.getJSONObject(it) }
 }
@@ -169,7 +183,7 @@ data class Media(val title: String, val artist: String, val app: String, val pla
 /** The Mac's state as of the last snapshot (docs/sync.md "Snapshot"). */
 data class Snapshot(
     val at: Long, val mac: String, val tasks: List<Task>, val deadlines: List<Deadline>, val inbox: List<String>, val focus: Focus,
-    val media: Media? = null,
+    val media: Media? = null, val events: List<Happening> = emptyList(),
 ) {
     companion object {
         val EMPTY = Snapshot(0, "", emptyList(), emptyList(), emptyList(), Focus(false, false, "focus", null, 0, 0, 0))
@@ -198,8 +212,15 @@ data class Snapshot(
                         it.optInt("remaining"), it.optInt("todayMinutes"), it.optInt("streak"))
                 } ?: EMPTY.focus,
                 media = o.optJSONObject("media")?.let { Media(it.str("title"), it.str("artist"), it.str("app"), it.optBoolean("playing"), it.optInt("volume")) },
+                events = Sync.list(o.optJSONArray("events")).map {
+                    Happening(it.str("title").ifBlank { "(No title)" }, Instant.ofEpochMilli(it.getLong("start")), Instant.ofEpochMilli(it.getLong("end")),
+                        it.optBoolean("allDay"), it.str("calendar"), color(it.str("color")))
+                },
             )
         }
+
+        /** "#RRGGBB" → an opaque ARGB colour; null if it isn't one. */
+        fun color(hex: String): Int? = Regex("#([0-9a-fA-F]{6})").matchEntire(hex)?.let { (0xFF000000 or it.groupValues[1].toLong(16)).toInt() }
 
         private val stamp = DateTimeFormatter.ofPattern("d MMM yyyy 'at' HH:mm")
 

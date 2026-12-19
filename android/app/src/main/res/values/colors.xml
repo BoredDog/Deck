@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="deck_bg">#F2F2F7</color>
+    <color name="deck_bg">#F4F4F1</color>
     <!-- The Mac icon's near-black, in light and dark mode alike. -->
     <color name="launcher_bg">#0C0C0C</color>
+    <!-- The home-screen widget, as Deck's cards. Lime is only ever a fill, with black on it. -->
+    <color name="widget_bg">#F4F4F1</color>
+    <color name="widget_outline">#E2E2DE</color>
+    <color name="widget_text">#0A0A0A</color>
+    <color name="widget_text2">#6B6B6B</color>
+    <color name="widget_accent">#C6FF3D</color>
 </resources>

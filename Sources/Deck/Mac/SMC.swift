@@ -28,6 +28,8 @@ final class SMC {
 
     private var conn: io_connect_t = 0
     private let lock = NSLock()
+    /// A key's size and type never change, so each is asked once: halves the cost of every later read.
+    private var info: [UInt32: KeyData.KeyInfo] = [:]
 
     /// Nil when there's no AppleSMC (shouldn't happen on a real Mac).
     init?() {
@@ -44,9 +46,12 @@ final class SMC {
         lock.lock(); defer { lock.unlock() }
         var input = KeyData(), output = KeyData()
         input.key = code
-        input.data8 = Op.readKeyInfo.rawValue
-        guard call(&input, &output), output.result == 0, output.keyInfo.dataSize > 0 else { return nil }
-        let info = output.keyInfo
+        if info[code] == nil {
+            input.data8 = Op.readKeyInfo.rawValue
+            guard call(&input, &output), output.result == 0, output.keyInfo.dataSize > 0 else { return nil }
+            info[code] = output.keyInfo
+        }
+        guard let info = info[code] else { return nil }
         input.keyInfo.dataSize = info.dataSize
         input.data8 = Op.readBytes.rawValue
         guard call(&input, &output), output.result == 0 else { return nil }
@@ -128,9 +133,6 @@ enum FanMath {
     static func clamp(_ rpm: Int, min lo: Double, max hi: Double) -> Int {
         Int(Swift.max(lo, Swift.min(hi, Double(rpm))).rounded())
     }
-
-    /// "Cooler": the minimum plus 40% of the range.
-    static func cooler(min lo: Double, max hi: Double) -> Int { Int((lo + 0.4 * (hi - lo)).rounded()) }
 
     /// Fanless Macs (MacBook Air) report FNum 0 or no FNum at all.
     static func hasFans(_ fnum: Double?) -> Bool { (fnum ?? 0) >= 1 }

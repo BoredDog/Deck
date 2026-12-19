@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="deck_bg">#000000</color>
+    <!-- The home-screen widget, as Deck's cards. -->
+    <color name="widget_bg">#000000</color>
+    <color name="widget_outline">#222222</color>
+    <color name="widget_text">#FFFFFF</color>
+    <color name="widget_text2">#8A8A8A</color>
 </resources>

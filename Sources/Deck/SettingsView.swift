@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var launchAtLogin = LoginItem.isOn
     @AppStorage(UserName.key) private var name = UserName.fallback
     @AppStorage("clock24") private var clock24 = true
+    @AppStorage(FanReadout.key) private var fanReadout = false
     @AppStorage("clipboardHours") private var clipboardHours = 24
     @AppStorage("clipboardIgnore") private var clipboardIgnore = "1Password, Bitwarden, Keychain Access, Passwords"
     @AppStorage("clipboardOn") private var clipboardOn = true
@@ -65,9 +66,12 @@ struct SettingsView: View {
                     TileLabel(text: "Menu bar panel")
                     Text("Pick what shows when you click Deck in the menu bar.").font(F.body).foregroundStyle(C.text2)
                     PanelTileSwitches(key: PanelTile.menuBarKey, tiles: PanelTile.menuBar)
+                    Toggle(isOn: $fanReadout) { Text("Temperature and fan speed in the menu bar").font(F.body) }.toggleStyle(.trailingSwitch)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 PanelSettingsSection()
+                section("Island")
+                IslandSettings()
                 NotesSettingsSection()
 
                 section("Phone")

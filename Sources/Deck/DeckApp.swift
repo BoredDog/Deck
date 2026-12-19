@@ -95,7 +95,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Weather.shared.startIfOn()
             ScreenTime.shared.startIfOn()
             Updater.shared.start()
+            Fans.shared.restore()
             MailboxClient.shared.startIfLinked()
+            Island.shared.apply()
             LoginItem.enableOnFirstRun()
             // Started quietly at login: no window, everything else runs in the background.
             if !atLogin { MainWindow.open() }

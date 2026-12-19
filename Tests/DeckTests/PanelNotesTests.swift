@@ -15,6 +15,10 @@ import Textual
         XCTAssertEqual(PanelTile.set(.note, false, in: ""), "")
     }
 
+    func testMenuBarOrderPutsEverydayTilesFirstAndTheEqualizerWithTheExtras() {
+        XCTAssertEqual(PanelTile.menuBar, [.quickAdd, .focus, .next, .today, .nowPlaying, .note, .download, .clipboard, .equalizer, .awake])
+    }
+
     func testOptionDoubleTap() {
         var d = OptionTapDetector()
         // Two quick taps fire on the second release.

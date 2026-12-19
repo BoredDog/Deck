@@ -5,14 +5,31 @@ struct PhoneView: View {
     @ObservedObject private var client = MailboxClient.shared
     @ObservedObject private var companion = Companion.shared
     @AppStorage("phoneTab") private var tab = "Messages"
+    @State private var showCode = false
+    @State private var keychainFailed = false
+    @State private var confirmRelink = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            PhoneHeader()
+            HStack(alignment: .top) {
+                PhoneHeader()
+                if client.linked {
+                    Button("Link again") { confirmRelink = true }.buttonStyle(.pill).disabled(client.server == nil)
+                        .confirmationDialog("Link a new phone?", isPresented: $confirmRelink) {
+                            Button("Link again", role: .destructive) { Task { await link() } }
+                        } message: { Text("This replaces the phone linked now. It stops syncing until it scans the new code.") }
+                }
+            }
             if !client.linked {
                 Tile {
-                    EmptyState(text: "Link your phone to see its texts and notifications here, and send things to it.", action: "Link a phone") {
-                        MainWindow.show(.settings)
+                    if client.server != nil {
+                        Text("Link your phone to see its texts and notifications here, and send things to it.").font(F.body).foregroundStyle(C.text2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Link a phone") { Task { await link() } }.buttonStyle(.primary)
+                    } else {
+                        EmptyState(text: "Set up the mailbox on your home server first, in Settings → Phone.", action: "Open Settings") {
+                            MainWindow.show(.settings)
+                        }
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -26,6 +43,26 @@ struct PhoneView: View {
                 }
             }
         }
+        .sheet(isPresented: $showCode) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Link a phone").font(F.ui(17, medium: true))
+                if keychainFailed {
+                    Text("Deck couldn't save the link key in your Keychain.").font(F.label).foregroundStyle(C.warn)
+                } else if client.lastSync != nil {
+                    Text("Your phone is linked.").font(F.body).foregroundStyle(C.ok)
+                }
+                LinkCode()
+                HStack { Spacer(); Button("Done") { showCode = false }.buttonStyle(.primary).keyboardShortcut(.defaultAction) }
+            }
+            .padding(20)
+            .frame(width: 420)
+        }
+    }
+
+    private func link() async {
+        guard let ok = await PhoneSettings.link() else { return }
+        keychainFailed = !ok
+        showCode = true
     }
 }
 
@@ -115,10 +152,11 @@ private struct PhoneMessages: View {
             .frame(height: 520)
         } else {
             Tile {
-                EmptyState(text: companion.chats == nil ? "Your texts show up here once your phone shares them. Turn on Messages in Deck on your phone."
+                EmptyState(text: companion.chats == nil ? "Your texts show up here once your phone shares them. On your phone, turn on Deck › More › Your Mac › Texts on Mac."
                                                         : "No texts on your phone yet.")
             }
             .fixedSize(horizontal: false, vertical: true)
+            PhoneNotifications()   // so the page isn't empty while there are no texts
         }
     }
 
@@ -155,7 +193,7 @@ private struct PhoneNotifications: View {
                 if !companion.notes.isEmpty { Button("Clear") { companion.clearNotes() }.buttonStyle(.pill).help("Clear this list and the banners") }
             }
             if companion.notes.isEmpty {
-                Text("Your phone's notifications show up here. Turn them on in Deck on your phone.").font(F.body).foregroundStyle(C.text2)
+                Text("Your phone's notifications show up here. On your phone, turn on Deck › More › Your Mac › Notifications on Mac.").font(F.body).foregroundStyle(C.text2)
             }
             VStack(spacing: 0) {
                 ForEach(companion.notes) { n in
@@ -221,7 +259,7 @@ private struct BackupZone: View {
     }
 }
 
-/// The menu bar panel's phone row: battery and two quick actions. Only while a phone is linked.
+/// The menu bar panel's phone row: battery, two quick actions and the latest text; a Link a phone button until one is linked.
 struct PhoneRow: View {
     @ObservedObject private var client = MailboxClient.shared
     @ObservedObject private var companion = Companion.shared
@@ -237,6 +275,19 @@ struct PhoneRow: View {
                     Button("Ring") { Task { await companion.ring() } }.buttonStyle(.pill).help("Ring your phone")
                     Button("Send clipboard") { Task { await companion.sendClipboard() } }.buttonStyle(.pill)
                         .help("Put the text you copied on your phone's clipboard")
+                }
+                if let (chat, m) = Companion.latestText(companion.chats) {
+                    Text("\(chat.title): \(m.body)").font(F.label).foregroundStyle(C.text2).lineLimit(1)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Tile {
+                HStack(spacing: 8) {
+                    Image(systemName: "iphone").foregroundStyle(C.text2)
+                    Text("No phone linked").font(F.label).foregroundStyle(C.text2)
+                    Spacer(minLength: 0)
+                    Button("Link a phone") { MainWindow.show(.phone) }.buttonStyle(.pill)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

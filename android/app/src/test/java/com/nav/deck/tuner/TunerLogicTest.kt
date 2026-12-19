@@ -48,4 +48,11 @@ class TunerLogicTest {
         assertEquals(emptyMap<String, DeviceProfile>(), SettingsCodec.decodeProfiles("not json"))
         assertEquals(false, TunerSettings().enabled) // Deck never starts the equalizer until you turn it on
     }
+
+    @Test fun handEditedFlatCurveReadsFlat() {
+        val s = TunerSettings()
+        val edited = s.profileFor(OutputDevice.SPEAKER).copy(presetId = null, bandsDb = List(EqBands.COUNT) { -0f }, preampDb = 0f)
+        assertEquals("Flat", s.presetFor(edited)?.name)
+        assertEquals(null, s.presetFor(edited.copy(preampDb = 2f)))
+    }
 }
