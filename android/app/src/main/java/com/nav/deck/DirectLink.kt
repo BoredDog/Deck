@@ -11,6 +11,7 @@ import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,7 +55,8 @@ object DirectLink {
     @Volatile var volumeKeys: ((Boolean) -> Unit)? = null
 
     private val main = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Anything unexpected ends the search (the screen says the Mac isn't reachable) instead of crashing the app.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> main.post { state = State.AWAY; heard = false } })
     private val writer = Executors.newSingleThreadExecutor()
     private val nsdThread = Executors.newSingleThreadExecutor()
     private var job: Job? = null
@@ -103,7 +105,8 @@ object DirectLink {
             ui { if (state != State.CONNECTED) state = State.LOOKING }
             for (a in found.first.sortedBy { it !is Inet4Address }) {
                 if (!currentCoroutineContext().isActive) return
-                val s = wifi.socketFactory.createSocket()
+                // A VPN such as Tailscale can forbid tying a socket to Wi-Fi (EPERM); then let Android route it.
+                val s = runCatching { wifi.socketFactory.createSocket() }.getOrElse { Socket() }
                 val served = runCatching {
                     s.tcpNoDelay = true
                     s.connect(InetSocketAddress(a, found.second), 3000)
