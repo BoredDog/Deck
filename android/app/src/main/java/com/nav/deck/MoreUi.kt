@@ -347,7 +347,7 @@ private fun BackupSection(resumes: Int) {
         if (all || some) Backup.setPhotos(ctx, true)
     }
     val see = all || some
-    Section("Home server backup", said ?: "On Wi-Fi while charging. Saved as normal files in ~/Backups/Deck on your home server.") {
+    Section("Home server backup", said ?: "Automatic backups run on Wi-Fi while charging. Saved as normal files in ~/Backups/Deck on your home server.") {
         ToggleRow("Back up photos automatically", if (on && !see) "Needs permission" else null, on) {
             on = !on
             Backup.setPhotos(ctx, on)
@@ -365,7 +365,7 @@ private fun BackupSection(resumes: Int) {
             ListRow(line, subtitle = if (waiting) "Waiting for Wi-Fi and charging" else null, titleColor = if (problem != null) C.warn else C.text)
             if (problem == null && t != null && t.total > 0 && t.done < t.total) DotProgress(t.done.toFloat() / t.total, "Backup progress")
             if (some) ActionRow("Deck can only see some photos — Allow all") { ask.launch(Backup.photoPermissions) }
-            ActionRow("Back up now", enabled = running == null) { said = if (Backup.now(ctx)) "Backing up" else "Waiting for Wi-Fi" }
+            ActionRow("Back up now", enabled = running == null) { said = if (Backup.now(ctx)) "Backing up" else "Waiting for a connection" }
         }
     }
     if (on && !see) Section(

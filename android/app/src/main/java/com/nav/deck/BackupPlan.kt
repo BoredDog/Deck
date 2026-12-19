@@ -37,6 +37,8 @@ sealed interface Reply {
     data object Full : Reply
     /** 401: the server token is wrong. */
     data object Relink : Reply
+    /** 503: the server has no backup folder (set up before backups existed). */
+    data object NotSetUp : Reply
     /** 400 or the file can't be read: skip this one. */
     data object Bad : Reply
     /** Anything else: try again later. */
@@ -52,6 +54,7 @@ object BackupPlan {
     const val FULL = "Home server is almost full"
     const val RELINK = "Your home server rejected this phone. Link again from Deck on your Mac."
     const val UNREACHABLE = "Can't reach your home server"
+    const val NOT_SET_UP = "Backups aren't turned on on your home server"
     /** The server's limit for one file. */
     const val MAX_FILE = 20L shl 30
     const val TOO_BIG = "Too big to back up (max 20 GB)"
@@ -138,6 +141,7 @@ object BackupPlan {
             409 -> if (j?.optBoolean("exists") == true) Reply.Exists else if (size >= 0) Reply.At(size) else Reply.Retry
             507 -> Reply.Full
             401 -> Reply.Relink
+            503 -> Reply.NotSetUp
             400, 413 -> Reply.Bad
             else -> Reply.Retry
         }

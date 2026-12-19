@@ -81,6 +81,7 @@ class BackupTests {
         assertEquals(Reply.Exists, BackupPlan.reply(409, """{"exists":true}"""))
         assertEquals(Reply.Full, BackupPlan.reply(507, ""))
         assertEquals(Reply.Relink, BackupPlan.reply(401, ""))
+        assertEquals(Reply.NotSetUp, BackupPlan.reply(503, "backups not set up\n"))
         assertEquals(Reply.Bad, BackupPlan.reply(400, ""))
         assertEquals(Reply.Retry, BackupPlan.reply(502, "<html>"))
     }

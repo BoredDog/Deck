@@ -86,6 +86,7 @@ object Backup {
     private fun problemText(r: Reply) = when (r) {
         Reply.Full -> BackupPlan.FULL
         Reply.Relink -> BackupPlan.RELINK
+        Reply.NotSetUp -> BackupPlan.NOT_SET_UP
         else -> BackupPlan.UNREACHABLE
     }
 
@@ -243,7 +244,7 @@ object Backup {
                 when (r) {
                     Reply.Done -> { done++; done(c, item) }
                     Reply.Bad -> { failed += item.optString("name"); done(c, item) }
-                    Reply.Full, Reply.Relink -> { result(c, "Backup stopped", problemText(r)); return Result.failure() }
+                    Reply.Full, Reply.Relink, Reply.NotSetUp -> { result(c, "Backup stopped", problemText(r)); return Result.failure() }
                     else -> return Result.retry() // network: WorkManager tries again with backoff
                 }
             }
@@ -282,14 +283,14 @@ object Backup {
         )
     }
 
-    /** "Back up now": ignores the charging rule but still waits for Wi-Fi. Returns false when the phone isn't on Wi-Fi now. */
+    /** "Back up now": any connection, mobile data included, plugged in or not (the automatic one waits for Wi-Fi and charging). False when offline. */
     fun now(c: Context): Boolean {
         WorkManager.getInstance(c).enqueueUniqueWork(
             NOW_WORK, ExistingWorkPolicy.KEEP,
-            OneTimeWorkRequestBuilder<PhotoWorker>().setConstraints(Constraints(requiredNetworkType = NetworkType.UNMETERED)).build(),
+            OneTimeWorkRequestBuilder<PhotoWorker>().setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED)).build(),
         )
         val cm = c.getSystemService(ConnectivityManager::class.java)
-        return cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+        return cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
     }
 
     private fun checkpoint(c: Context) = prefs(c).let { Checkpoint(it.getLong("photoAdded", -1), it.getBoolean("photoVideo", false), it.getLong("photoId", -1)) }
@@ -365,7 +366,7 @@ object Backup {
                             mark(c, m)
                             t = t.copy(done = t.done + 1, left = t.left - m.size)
                         }
-                        Reply.Full, Reply.Relink -> { show(null, problemText(r)); return Result.failure() }
+                        Reply.Full, Reply.Relink, Reply.NotSetUp -> { show(null, problemText(r)); return Result.failure() }
                         else -> {
                             show(null, BackupPlan.UNREACHABLE)
                             return Result.retry()
