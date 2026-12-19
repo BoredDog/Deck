@@ -274,7 +274,7 @@ private struct AlertMorph: View {
             Text(alert.body).font(F.ui(12)).foregroundStyle(C.text2).lineLimit(expanded ? 4 : 1)
                 .fixedSize(horizontal: false, vertical: expanded)
                 .frame(width: expanded ? nil : side, alignment: .leading)
-            if expanded, alert.kind == .text, alert.address != nil {
+            if expanded, alert.canReply {
                 HStack(spacing: 6) {
                     if replying {
                         TextField("Reply", text: $reply).deckField().focused($typing).onSubmit(send)

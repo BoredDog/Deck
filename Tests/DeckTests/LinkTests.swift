@@ -230,6 +230,33 @@ final class LinkTests: XCTestCase {
         XCTAssertEqual(many.alerts.map(\.1.id), ["m3", "m4", "m5", "m6", "m7"], "at most 5 banners, the newest")
     }
 
+    func testTextAlertsComeFromOneSource() throws {
+        let phone = { (t: Bool?) in Companion.Phone(name: "Nord", battery: 80, charging: false, textAlerts: t) }
+        XCTAssertTrue(Companion.threadsAlert(nil), "no phone status yet: sms.threads alerts")
+        XCTAssertTrue(Companion.threadsAlert(phone(nil)), "an older phone without the flag")
+        XCTAssertTrue(Companion.threadsAlert(phone(false)), "no notification access: sms.threads alerts")
+        XCTAssertFalse(Companion.threadsAlert(phone(true)), "texts come as notifications: sms.threads only fills the chats")
+        // The flag survives the phone's status JSON, and an older status without it still decodes.
+        let old = try JSONDecoder().decode(Companion.Phone.self, from: Data(#"{"name":"Nord","battery":5,"charging":true}"#.utf8))
+        XCTAssertNil(old.textAlerts)
+        let new = try JSONDecoder().decode(Companion.Phone.self, from: Data(#"{"name":"Nord","battery":5,"charging":true,"textAlerts":true}"#.utf8))
+        XCTAssertEqual(new.textAlerts, true)
+    }
+
+    func testNotifyTextBecomesAnAlert() {
+        let n = Companion.textAlert(Data(#"{"type":"notify.text","key":"0|com.google.android.apps.messaging|7|null|10","title":"Sam in Family","text":"hi","at":1800000000000}"#.utf8))
+        XCTAssertEqual(n?.id, "0|com.google.android.apps.messaging|7|null|10", "the key Reply sends back")
+        XCTAssertEqual(n?.app, "Messages")
+        XCTAssertEqual(n?.title, "Sam in Family")
+        XCTAssertEqual(n?.at, Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertNil(Companion.textAlert(Data(#"{"key":"k","title":"Sam","text":""}"#.utf8)), "nothing to show")
+        XCTAssertNil(Companion.textAlert(Data(#"{"title":"Sam","text":"hi"}"#.utf8)), "no key to reply through")
+        XCTAssertTrue(IslandAlert(kind: .text, title: "Sam", replyKey: "k").canReply)
+        XCTAssertTrue(IslandAlert(kind: .text, title: "Sam", address: "+1").canReply)
+        XCTAssertFalse(IslandAlert(kind: .text, title: "Sam").canReply)
+        XCTAssertFalse(IslandAlert(kind: .phone, title: "Sam", replyKey: "k").canReply)
+    }
+
     func testNotificationBannersPerBatch() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let list = (0..<8).map { Companion.Note(id: "k\($0)", app: "A", title: "", text: "", at: now - Double(8 - $0) * 60) }

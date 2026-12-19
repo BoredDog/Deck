@@ -24,12 +24,49 @@ object Relay {
 
     private const val SKIP = Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_GROUP_SUMMARY
 
+    enum class Route { NONE, NOTIFY, TEXT }
+
     /**
-     * Whether a notification goes to the Mac: only apps you turned on, never Deck itself, nothing ongoing, no group
-     * summaries, nothing quiet. `sms` is the default SMS app while Texts on Mac is on (the Mac alerts for texts itself), else null.
+     * Where a notification goes: nothing ongoing, no group summaries, nothing quiet (a muted chat too), never Deck itself.
+     * `sms` is the default SMS app while Texts on Mac is on, else null: its notifications go as texts even if it isn't one
+     * of your apps. Other apps go as notifications only while that switch (`notifyOn`) is on and you turned the app on.
      */
-    fun forward(app: String, flags: Int, importance: Int, allowed: Set<String>, self: String, sms: String?): Boolean =
-        app in allowed && app != self && app != sms && flags and SKIP == 0 && importance > NotificationManager.IMPORTANCE_LOW
+    fun forward(app: String, flags: Int, importance: Int, allowed: Set<String>, self: String, sms: String?, notifyOn: Boolean): Route = when {
+        app == self || flags and SKIP != 0 || importance <= NotificationManager.IMPORTANCE_LOW -> Route.NONE
+        app == sms -> Route.TEXT
+        notifyOn && app in allowed -> Route.NOTIFY
+        else -> Route.NONE
+    }
+
+    /** One message of a text notification's MessagingStyle. `from` is null for your own (a reply). */
+    data class TextMsg(val from: String?, val text: String, val at: Long)
+
+    /**
+     * The messages of a text notification not sent to the Mac yet. Messages reposts the whole chat on each update, so
+     * `last` remembers the newest time sent per key and only newer ones go. A key seen for the first time sends only
+     * its newest message, so a chat with history doesn't arrive all at once. Your own messages are never sent.
+     */
+    fun newTexts(last: MutableMap<String, Long>, key: String, msgs: List<TextMsg>): List<TextMsg> {
+        val newest = msgs.maxOfOrNull { it.at } ?: return emptyList()
+        val before = last[key]
+        val out = if (before == null) listOf(msgs.last { it.at == newest }) else msgs.filter { it.at > before }
+        // shortcut: forgets everything past 500 chats, so one may resend its newest message once.
+        if (before == null && last.size >= 500) last.clear()
+        last[key] = maxOf(before ?: newest, newest)
+        return out.filter { it.from != null && it.text.isNotBlank() }
+    }
+
+    /** "Sam", or "Sam in Family" for a group chat. */
+    fun textTitle(from: String, group: String?) = if (group.isNullOrBlank() || group == from) from else "$from in $group"
+
+    /** What an attachment without text shows as. */
+    fun attachment(mime: String?) = when {
+        mime == null -> ""
+        mime.startsWith("image/") -> "Photo"
+        mime.startsWith("video/") -> "Video"
+        mime.startsWith("audio/") -> "Audio"
+        else -> "Attachment"
+    }
 
     /** False for an empty one, or an update with the same title and text as last time (`sent` remembers per key). */
     fun fresh(sent: MutableMap<String, String>, key: String, title: String, text: String): Boolean {
@@ -97,7 +134,7 @@ object Relay {
 
     /**
      * The outbox without the oldest `notify.*` messages past `keep` of each type, so a chatty app can't flood it while the
-     * Mac is away. Texts, shares and the clipboard always stay.
+     * Mac is away (text alerts, `notify.text`, too). The texts list, shares and the clipboard always stay.
      */
     fun prune(outbox: List<JSONObject>, keep: Int = 50): List<JSONObject> {
         val drop = outbox.withIndex().map { (i, it) -> i to it.getJSONObject("m").optString("type") }
