@@ -26,7 +26,7 @@ struct IslandView: View {
         .contentShape(Rectangle())
         .onHover { island.hover($0) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.spring(response: 0.42, dampingFraction: 0.8), value: size)
+        .animation(.smooth(duration: island.expanded ? 0.38 : 0.3), value: size)   // no bounce either way
         .onExitCommand { island.collapse() }
         .foregroundStyle(C.text)
         .preferredColorScheme(.dark)
