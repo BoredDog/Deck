@@ -125,7 +125,7 @@ import Network
         case "move": RemoteInput.move(dx: num("dx"), dy: num("dy")); noteAccess()
         case "scroll": RemoteInput.scroll(dx: num("dx"), dy: num("dy")); noteAccess()
         case "click": RemoteInput.click(right: m["button"] as? String == "right"); noteAccess()
-        case "key": (m["key"] as? String).map(RemoteInput.key); noteAccess()
+        case "key": (m["key"] as? String).map { RemoteInput.key($0, mods: m["mods"] as? [String] ?? []) }; noteAccess()
         case "text": (m["text"] as? String).map { RemoteInput.type(String($0.prefix(1000))) }; noteAccess()
         case "op":
             // Only commands that make sense right now (music, slides, focus); everything else goes through the mailbox.

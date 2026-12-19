@@ -139,10 +139,18 @@ private fun BigKey(label: String, modifier: Modifier, onClick: () -> Unit) {
 private fun Trackpad(on: Boolean) {
     val density = LocalDensity.current.density
     val slop = with(LocalDensity.current) { 10.dp.toPx() }
+    val prefs = Phone.prefs(LocalContext.current)
+    var speed by remember { mutableFloatStateOf(prefs.getFloat("padSpeed", 1.5f)) }
     val pad = remember(density) { Pad(slop, density) { DirectLink.send(it) } }
+    pad.speed = speed
+    Column(Modifier.fillMaxSize()) {
+    Section {
+        SliderRow("Speed", speed, 0.5f..4f, { speed = it }, "${"%.1f".format(speed)}×", step = 0.1f,
+            onDone = { prefs.edit().putFloat("padSpeed", speed).apply() })
+    }
     Box(
         // Edge swipes on the pad move the pointer, not Android's back gesture.
-        Modifier.fillMaxSize().padding(16.dp).systemGestureExclusion().alpha(if (on) 1f else 0.4f).clip(CardShape).background(C.card).border(1.dp, C.outline, CardShape)
+        Modifier.weight(1f).fillMaxWidth().padding(16.dp).systemGestureExclusion().alpha(if (on) 1f else 0.4f).clip(CardShape).background(C.card).border(1.dp, C.outline, CardShape)
             .pointerInput(on) {
                 if (!on) return@pointerInput
                 awaitEachGesture {
@@ -163,29 +171,54 @@ private fun Trackpad(on: Boolean) {
                 }
             },
     )
+    }
 }
 
 @Composable
 private fun RemoteKeyboard(on: Boolean) {
     var text by remember { mutableStateOf("") }
-    fun key(name: String) = DirectLink.send(JSONObject().put("type", "key").put("key", name))
+    // ⌘ ⌃ ⌥ stay lit until the next key, which they go with (⌘ then c is ⌘C).
+    var mods by remember { mutableStateOf(emptySet<String>()) }
+    fun key(name: String) {
+        if (!on) return
+        DirectLink.send(JSONObject().put("type", "key").put("key", name).put("mods", org.json.JSONArray(mods.toList())))
+        mods = emptySet()
+    }
     fun change(new: String) {
         if (!on) return
         val (back, insert) = typeDiff(text, new)
+        // With a modifier held, the letter is a shortcut, not text: the field keeps what the Mac has.
+        if (mods.isNotEmpty()) { if (insert.isNotEmpty()) key(insert.takeLast(1)); return }
         repeat(back) { key("backspace") }
         if (insert.isNotEmpty()) DirectLink.send(JSONObject().put("type", "text").put("text", insert))
         text = new
     }
+    fun backspace() {
+        // Inside the field first, so it stays what the Mac has; past its start (or with a modifier), straight to the Mac.
+        if (text.isNotEmpty() && mods.isEmpty()) change(text.substring(0, text.offsetByCodePoints(text.length, -1))) else key("backspace")
+    }
+    fun enter() { key("return"); text = "" }
+    fun mod(m: String) { mods = if (m in mods) mods - m else mods + m }
     Column(Modifier.fillMaxSize().imePadding().alpha(if (on) 1f else 0.4f)) {
         Section(footer = "Letters go to your Mac as you type.") {
-            FieldRow(text, ::change, "Type on your Mac", onDone = { if (on) { key("return"); text = "" } })
+            FieldRow(text, ::change, "Type on your Mac", onDone = ::enter)
         }
-        Row(Modifier.fillMaxWidth().padding(16.dp).height(64.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            BigKey("Backspace", Modifier.weight(1f).fillMaxSize()) {
-                // Inside the field first, so it stays what the Mac has; past its start, straight to the Mac.
-                if (text.isNotEmpty()) change(text.substring(0, text.offsetByCodePoints(text.length, -1))) else if (on) key("backspace")
+        val rows = listOf(
+            listOf("Esc" to { key("escape") }, "Tab" to { key("tab") }, "⌘" to { mod("cmd") }, "⌃" to { mod("ctrl") }, "⌥" to { mod("alt") }, "⌫" to ::backspace),
+            listOf("←" to { key("left") }, "↑" to { key("up") }, "↓" to { key("down") }, "→" to { key("right") }, "↩" to ::enter),
+        )
+        val lit = mapOf("⌘" to "cmd", "⌃" to "ctrl", "⌥" to "alt")
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (row in rows) Row(Modifier.fillMaxWidth().height(44.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((label, act) in row) KeyCap(label, lit[label] in mods, Modifier.weight(1f).fillMaxSize(), act)
             }
-            BigKey("Return", Modifier.weight(1f).fillMaxSize()) { if (on) { key("return"); text = "" } }
         }
+    }
+}
+
+@Composable
+private fun KeyCap(label: String, lit: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(modifier.clip(CardShape).background(C.card).border(1.dp, if (lit) C.tint else C.outline, CardShape).tap(onClick), contentAlignment = Alignment.Center) {
+        Txt(label, F.body, color = if (lit) C.tint else C.text, maxLines = 1)
     }
 }

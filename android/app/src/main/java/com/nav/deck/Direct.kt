@@ -77,6 +77,8 @@ class Pad(private val slop: Float, private val density: Float, private val send:
     private var travel = 0f
     private var sx = 0f
     private var sy = 0f
+    /** The Speed slider: multiplies pointer and scroll distance. */
+    var speed = 1f
 
     fun down(at: Long) { start = at; fingers = 1; travel = 0f; sx = 0f; sy = 0f }
 
@@ -84,8 +86,8 @@ class Pad(private val slop: Float, private val density: Float, private val send:
     fun move(count: Int, dx: Float, dy: Float) {
         fingers = maxOf(fingers, count)
         travel += hypot(dx, dy)
-        val x = dx / density
-        val y = dy / density
+        val x = dx / density * speed
+        val y = dy / density * speed
         if (fingers >= 2) {
             if (count < 2) return
             // Whole pixels only: the rest waits for the next move, so slow scrolls still add up.

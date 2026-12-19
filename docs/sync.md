@@ -199,7 +199,7 @@ Messages, phone → Mac (JSON, after the hello):
 | `click` | `button`: `left` or `right` | Clicks where the pointer is. A second left click within 0.4 s counts as a double-click. |
 | `scroll` | `dx`, `dy` (whole pixels, finger movement) | Scrolls. Fingers moving up scroll the page down, as with natural scrolling. |
 | `text` | `text` (at most 1000 characters) | Types it as Unicode, emoji included. |
-| `key` | `key`: `return`, `backspace`, `tab`, `space`, `escape`, `left`, `right`, `up`, `down` | Presses the key. |
+| `key` | `key`: `return`, `backspace`, `tab`, `space`, `escape`, `left`, `right`, `up`, `down`, `delete`, `home`, `end`, or one US-layout letter, digit or punctuation key; `mods` (optional): any of `cmd`, `ctrl`, `alt`, `shift` | Presses the key with those modifiers held (a capital letter adds Shift), so `c` + `cmd` is ⌘C. |
 | `op` | `op`: a `media.*` or `slides.*` op as in the mailbox, or a focus op | Runs it at once. Other ops are ignored here and go through the mailbox. |
 | `ping` | none | Sent every 5 s. The Mac ignores it. If the Mac has gone away, writing it fails, and the phone starts over. |
 

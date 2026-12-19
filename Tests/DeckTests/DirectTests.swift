@@ -115,4 +115,11 @@ final class DirectTests: XCTestCase {
         XCTAssertNil(try op(#"{"id":"a","type":"slides.jump"}"#))
         XCTAssertTrue(Link.Op.slides("start").live)
     }
+
+    func testShortcutKeys() {
+        XCTAssertEqual(RemoteInput.shortcut("c", mods: ["cmd"]), .init(code: 8, flags: .maskCommand))
+        XCTAssertEqual(RemoteInput.shortcut("Z", mods: ["cmd"]), .init(code: 6, flags: [.maskCommand, .maskShift]))
+        XCTAssertEqual(RemoteInput.shortcut("tab", mods: ["ctrl", "nonsense"]), .init(code: 48, flags: .maskControl))
+        XCTAssertNil(RemoteInput.shortcut("é", mods: ["cmd"]))
+    }
 }

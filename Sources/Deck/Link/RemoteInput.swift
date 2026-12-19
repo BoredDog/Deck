@@ -9,8 +9,22 @@ enum RemoteInput {
     /// Named keys the phone may send.
     static let keys: [String: CGKeyCode] = [
         "return": 36, "tab": 48, "space": 49, "backspace": 51, "escape": 53,
-        "left": 123, "right": 124, "down": 125, "up": 126,
+        "left": 123, "right": 124, "down": 125, "up": 126, "delete": 117, "home": 115, "end": 119,
+        // shortcut: US-layout key positions, so ⌘ plus a letter can be a real shortcut; other layouts may differ.
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
+        "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25,
+        "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38,
+        "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "`": 50,
     ]
+    static let modifiers: [String: CGEventFlags] = ["cmd": .maskCommand, "ctrl": .maskControl, "alt": .maskAlternate, "shift": .maskShift]
+
+    /// A named key with held modifiers; a capital letter adds Shift. Nil for anything not in `keys`.
+    static func shortcut(_ name: String, mods: [String]) -> Key? {
+        guard let code = keys[name] ?? keys[name.lowercased()] else { return nil }
+        var flags = CGEventFlags(mods.compactMap { modifiers[$0] })
+        if name.count == 1, name != name.lowercased() { flags.insert(.maskShift) }
+        return Key(code: code, flags: flags)
+    }
 
     /// `next`, `previous`, `start` or `end` for the app in front: arrows to move, its own play shortcut to start, Esc to end.
     static func slideKey(_ action: String, app bundleID: String?) -> Key? {
@@ -84,8 +98,8 @@ enum RemoteInput {
         }
     }
 
-    static func key(_ name: String) {
-        if let code = keys[name] { press(Key(code: code, flags: [])) }
+    static func key(_ name: String, mods: [String] = []) {
+        if let k = shortcut(name, mods: mods) { press(k) }
     }
 
     /// Any text, emoji included, sent as Unicode in pieces of up to 20 UTF-16 units (the most one event carries).
@@ -105,7 +119,16 @@ enum RemoteInput {
     }
 
     @MainActor static func slides(_ action: String) {
-        if let k = slideKey(action, app: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) { press(k) }
+        let app = NSWorkspace.shared.frontmostApplication
+        guard let k = slideKey(action, app: app?.bundleIdentifier) else { return }
+        press(k)
+        // Ending a full-screen show (End, or Next past the last slide) can leave another app in front: bring the
+        // presenting app back if it lost the front within a second.
+        guard action != "start", let app else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            if NSWorkspace.shared.frontmostApplication != app { app.activate() }
+        }
     }
 
     /// Asks for Accessibility after Deck's one-time note, and opens its page in System Settings.
