@@ -113,6 +113,13 @@ import Network
         c.nw.send(content: c.session.send(obj), completion: .contentProcessed { _ in })
     }
 
+    /// A message for the phone (e.g. `call.answer`) straight over this link; false when the phone isn't connected, so it goes through the mailbox.
+    func send(_ type: String, _ fields: [String: Any]) -> Bool {
+        guard let c = conns.values.first(where: { $0.session.authed }) else { return false }
+        send(fields.merging(["type": type, "at": Link.ms(.now)]) { $1 }, to: c)
+        return true
+    }
+
     private func handle(_ m: [String: Any], from c: Conn) {
         func num(_ k: String) -> Double { min(max((m[k] as? NSNumber)?.doubleValue ?? 0, -2000), 2000) }
         switch m["type"] as? String {
@@ -133,6 +140,8 @@ import Network
                   let op = (try? JSONDecoder().decode(Link.Incoming.self, from: data))?.op, op.live else { return }
             Link.apply(op)
             if case .slides = op { noteAccess() } else { stateSoon() }
+        case "call.ring", "call.end":
+            if let data = try? JSONSerialization.data(withJSONObject: m) { Companion.shared.receive(m["type"] as! String, data) }
         default: break   // "ping" and anything newer: ignored
         }
     }

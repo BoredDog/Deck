@@ -122,6 +122,7 @@ targets:
           NSAllowsLocalNetworking: true
         NSLocalNetworkUsageDescription: Your phone finds this Mac on your Wi-Fi to use it as a remote. Only your linked phone can connect.
         NSBonjourServices: [_deckdrop._tcp]
+        NSBluetoothAlwaysUsageDescription: Your paired phone connects to this Mac like a car kit, so you can answer its calls here. Nothing is recorded.
         NSServices:
           - NSMenuItem: { default: Convert with Deck }
             NSMessage: convertFiles

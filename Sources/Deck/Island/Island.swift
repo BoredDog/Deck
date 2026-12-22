@@ -4,6 +4,7 @@ import Combine
 
 /// What the live pill shows at rest. Only one at a time, picked by `pick`.
 enum IslandActivity: Equatable {
+    case call(PhoneCall)
     case focus(left: String, progress: Double, rest: Bool, paused: Bool)
     case live(IslandLive)
     case music(title: String, artist: String, playing: Bool = true)
@@ -11,10 +12,11 @@ enum IslandActivity: Equatable {
     case meeting(PlanEvent, minutes: Int)   // minutes until it starts; 0 once it has
     case idle
 
-    /// Focus session → a phone live activity → music (playing or just paused) → a download running → a meeting within 10 minutes → idle.
-    static func pick(focus: (left: String, progress: Double, rest: Bool, paused: Bool)?, live: IslandLive? = nil,
+    /// A phone call → focus session → a phone live activity → music (playing or just paused) → a download running → a meeting within 10 minutes → idle.
+    static func pick(call: PhoneCall? = nil, focus: (left: String, progress: Double, rest: Bool, paused: Bool)?, live: IslandLive? = nil,
                      music: (title: String?, artist: String?), musicPlaying: Bool = true,
                      downloads: [DownloadItem], next: PlanEvent?, now: Date) -> IslandActivity {
+        if let call { return .call(call) }
         if let f = focus { return .focus(left: f.left, progress: f.progress, rest: f.rest, paused: f.paused) }
         if let live { return .live(live) }
         if let t = music.title { return .music(title: t, artist: music.artist ?? "", playing: musicPlaying) }
@@ -22,6 +24,10 @@ enum IslandActivity: Equatable {
         if let e = next, let m = meetingMinutes(e, now: now) { return .meeting(e, minutes: m) }
         return .idle
     }
+
+    /// A ringing call keeps its Answer and Decline on screen, over any alert.
+    var ringing: Bool { if case let .call(c) = self { c.phase == .ringing } else { false } }
+    var isCall: Bool { if case .call = self { true } else { false } }
 
     /// Minutes until `e` starts when that's 10 or fewer (0 for the first 5 minutes after it started), else nil.
     static func meetingMinutes(_ e: PlanEvent, now: Date) -> Int? {
@@ -145,10 +151,12 @@ enum IslandGeometry {
     /// Collapsed pills stay ≤ 200 pt so long app menus keep their room. An alert sits in the bar `inline` wide
     /// (see `inlineWidth`) or, with no room in the bar, hangs below it.
     static func size(activity: IslandActivity, alert: IslandAlert?, expanded: Bool, inline: CGFloat? = nil, card: CGFloat? = nil) -> CGSize {
+        if activity.ringing { return CGSize(width: 320, height: 44) }
         if expanded {
             if alert != nil { return CGSize(width: cardWidth, height: card ?? 84) }
             if case .music = activity { return CGSize(width: 360, height: 168) }
             if case .live = activity { return CGSize(width: 360, height: 96) }
+            if case .call = activity { return CGSize(width: 340, height: 96) }
             return CGSize(width: 380, height: 132)
         }
         if alert != nil {
@@ -214,8 +222,8 @@ enum IslandGeometry {
         panel = p
         let planner = Planner.shared
         if planner.nextEvent == nil { Task { await planner.refresh() } }
-        Publishers.Merge4(FocusTimer.shared.objectWillChange, NowPlaying.shared.objectWillChange,
-                          Downloads.shared.objectWillChange, planner.objectWillChange)
+        Publishers.Merge5(FocusTimer.shared.objectWillChange, NowPlaying.shared.objectWillChange,
+                          Downloads.shared.objectWillChange, planner.objectWillChange, Calls.shared.objectWillChange)
             .debounce(for: .milliseconds(50), scheduler: RunLoop.main)   // fires before the change: read the models just after
             .sink { _ in Island.shared.update() }
             .store(in: &subs)
@@ -247,12 +255,15 @@ enum IslandGeometry {
             pausedTask = Task { try? await Task.sleep(for: .seconds(601)); if !Task.isCancelled { update() } }
         }
         let keepPaused = pausedAt.map { Date.now.timeIntervalSince($0) < 600 } ?? false
-        let a = IslandActivity.pick(focus: f.running ? (f.remainingText, f.progress, f.phase == .rest, f.paused) : nil,
+        let a = IslandActivity.pick(call: Calls.shared.call, focus: f.running ? (f.remainingText, f.progress, f.phase == .rest, f.paused) : nil,
                                     live: lives.last, music: (m.isPlaying || keepPaused ? m.title : nil, m.artist),
                                     musicPlaying: m.isPlaying, downloads: Downloads.shared.items,
                                     next: Planner.shared.nextEvent, now: .now)
-        // An open card stays put when its activity ends (e.g. pausing the music from it) until the pointer leaves.
-        guard a != activity, !(expanded && a == .idle) else { return }
+        // An open card stays put when its activity ends (e.g. pausing the music from it) until the pointer leaves;
+        // a call's card closes when the call ends, as its buttons mean nothing then.
+        let callEnded = activity.isCall && !a.isCall
+        guard a != activity, callEnded || !(expanded && a == .idle) else { return }
+        if callEnded { expanded = false }
         activity = a
         layout()
     }
@@ -350,7 +361,7 @@ enum IslandGeometry {
     private func layout() {
         guard let p = panel, let screen = NSScreen.screens.first else { return }   // the first screen has the menu bar
         let hideIdle = d.string(forKey: Self.idleKey) == "hide"
-        let show = !(fullScreen && !d.bool(forKey: Self.fullScreenKey)) && !(activity == .idle && alert == nil && !expanded && hideIdle)
+        let show = activity.ringing || !(fullScreen && !d.bool(forKey: Self.fullScreenKey)) && !(activity == .idle && alert == nil && !expanded && hideIdle)
         if shown != show { shown = show }
         let gap = IslandGeometry.topGap(screen: screen.frame, visible: screen.visibleFrame)
         if topGap != gap { topGap = gap }

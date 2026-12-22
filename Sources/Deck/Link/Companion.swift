@@ -55,7 +55,7 @@ import UserNotifications
     /// Every field any companion message may carry; each type reads its own.
     private struct Fields: Decodable {
         var phone: Phone?
-        var key, app, appName, title, text, kind, name, data: String?
+        var key, app, appName, title, text, kind, name, data, number: String?
         var at: Double?
         var threads: [Chat]?
         var ok, lastKnown: Bool?
@@ -160,6 +160,8 @@ import UserNotifications
             if let l = Self.liveActivity(f) { Island.shared.live(l) }
         case "live.end":
             if let k = f.key { Island.shared.endLive(key: "phone:" + k) }
+        case "call.ring", "call.end":
+            if let c = Self.call(f) { Calls.shared.forwarded(type, key: c.key, name: c.name, number: c.number, at: c.at) }
         default: break
         }
     }
@@ -290,6 +292,18 @@ import UserNotifications
     nonisolated private static func textAlert(_ f: Fields) -> Note? {
         guard let key = f.key, !key.isEmpty, let text = f.text, !text.isEmpty else { return nil }
         return Note(id: key, app: "Messages", title: f.title ?? "", text: text, at: f.at.map { Date(timeIntervalSince1970: $0 / 1000) } ?? .now)
+    }
+
+    typealias ForwardedCall = (key: String, name: String?, number: String?, at: Double?)
+
+    /// `call.ring` / `call.end`; nil without a key.
+    nonisolated private static func call(_ f: Fields) -> ForwardedCall? {
+        guard let key = f.key, !key.isEmpty else { return nil }
+        return (key, f.name, f.number, f.at)
+    }
+
+    nonisolated static func call(_ plain: Data) -> ForwardedCall? {
+        (try? JSONDecoder().decode(Fields.self, from: plain)).flatMap(call)
     }
 
     nonisolated static func textAlert(_ plain: Data) -> Note? {

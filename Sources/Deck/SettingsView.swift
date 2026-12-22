@@ -76,6 +76,7 @@ struct SettingsView: View {
 
                 section("Phone")
                 PhoneSettings()
+                CallsSettings()
 
                 section("Clipboard")
                 Tile {

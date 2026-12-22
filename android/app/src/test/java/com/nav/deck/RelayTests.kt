@@ -196,4 +196,26 @@ class RelayTests {
         assertEquals(12.5, f["accuracy"])
         assertEquals(mapOf<String, Any>("ok" to false, "reason" to "no"), Relay.noLocation("no").toMap())
     }
+
+    @Test fun calls() {
+        assertTrue(Relay.ringing(1, fullScreen = false))
+        assertFalse(Relay.ringing(2, fullScreen = true))
+        assertTrue(Relay.ringing(0, fullScreen = true))
+        assertFalse(Relay.ringing(0, fullScreen = false))
+        assertEquals(1 to 0, Relay.callActions(listOf("Decline", "Answer")))
+        assertEquals(0 to 1, Relay.callActions(listOf("ACCEPT", "Reject")))
+        assertEquals(1 to 0, Relay.callActions(listOf("x", "y")))
+        assertEquals(null to null, Relay.callActions(listOf("Speaker")))
+        assertEquals("+919876543210", Relay.callNumber("tel:%2B919876543210"))
+        assertEquals("+919876543210", Relay.callNumber("tel:+919876543210"))
+        assertEquals(null, Relay.callNumber("mailto:a@b.c"))
+        assertEquals(null, Relay.callNumber(null))
+        assertFalse(Relay.callStale(1_000, 40_000))
+        assertTrue(Relay.callStale(1_000, 50_000))
+        val m = Mailbox.message("call.ring", "key" to "0|dialer|1", "name" to "Mum", "number" to org.json.JSONObject.NULL, at = 5)
+        assertEquals("call.ring", m.getString("type"))
+        assertEquals(5L, m.getLong("at"))
+        assertEquals("Mum", m.getString("name"))
+        assertTrue(m.isNull("number"))
+    }
 }
