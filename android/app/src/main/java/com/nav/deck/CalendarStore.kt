@@ -168,7 +168,7 @@ class CalendarStore(private val cr: ContentResolver) {
         val out = mutableListOf<Happening>()
         cr.query(
             uri, arrayOf(Instances.TITLE, Instances.BEGIN, Instances.END, Instances.ALL_DAY, Instances.CALENDAR_ID, Instances.DISPLAY_COLOR, Instances.EVENT_ID, Instances.STATUS,
-                Instances.RRULE, Instances.RDATE),
+                Instances.RRULE, Instances.RDATE, Instances.IS_ORGANIZER),
             null, null, "${Instances.BEGIN} ASC",
         )?.use { c ->
             while (c.moveToNext()) {
@@ -184,7 +184,8 @@ class CalendarStore(private val cr: ContentResolver) {
                 if (end > now && begin < to) out += Happening(
                     c.getString(0)?.ifBlank { null } ?: "(No title)", begin, end, allDay,
                     cal.label, if (c.isNull(5)) null else c.getInt(5), c.getLong(6),
-                    editable = cal.id in writable, repeats = !c.getString(8).isNullOrEmpty() || !c.getString(9).isNullOrEmpty(), instance = c.getLong(1),
+                    // Only events you organised: changing someone else's meeting would decline or change it for everyone.
+                    editable = cal.id in writable && (c.isNull(10) || c.getInt(10) != 0), repeats = !c.getString(8).isNullOrEmpty() || !c.getString(9).isNullOrEmpty(), instance = c.getLong(1),
                 )
             }
         }
