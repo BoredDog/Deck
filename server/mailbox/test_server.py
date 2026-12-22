@@ -27,12 +27,14 @@ def box(i):
 
 class MailboxTest(unittest.TestCase):
     def setUp(self):
-        self.saved = {k: getattr(server, k) for k in LIMITS + ("now", "BACKUP_DIR", "disk_usage")}
+        self.saved = {k: getattr(server, k) for k in LIMITS + ("now", "BACKUP_DIR", "TRANSFER_DIR", "MAX_TRANSFER",
+                                                               "MAX_TRANSFERS", "MAX_DOWNLOAD", "disk_usage")}
         self.tmp = tempfile.TemporaryDirectory()
         server.BACKUP_DIR = self.backup = os.path.join(self.tmp.name, "backup")
         self.outside = os.path.join(self.tmp.name, "outside")
         os.mkdir(self.backup)
         os.mkdir(self.outside)
+        server.TRANSFER_DIR = self.transfers = os.path.join(self.tmp.name, "transfers")
         server.disk_usage = lambda path: types.SimpleNamespace(free=1 << 50)
         self.start()
 
@@ -478,6 +480,124 @@ class MailboxTest(unittest.TestCase):
         self.assertIn("PUT /v1/backup/<backup> 200", log)
         self.assertIn("GET /v1/backup/<backup> 200", log)
         for secret in ("SECRET", TOKEN):
+            self.assertNotIn(secret, log)
+
+    # --- transfers (Deck Drop relay)
+
+    def xnew(self, size, token=TOKEN):
+        status, out = self.req("POST", f"/v1/transfer?size={size}", b"", token=token)
+        return status, (json.loads(out).get("id") if status == 200 else None)
+
+    def xput(self, tid, body, offset):
+        status, out = self.req("PUT", f"/v1/transfer/{tid}?offset={offset}", body)
+        return status, (json.loads(out) if out.startswith(b"{") else None)
+
+    def test_transfer_round_trip_and_delete(self):
+        status, tid = self.xnew(10)
+        self.assertEqual(status, 200)
+        self.assertRegex(tid, r"^[0-9a-f]{32}$")
+        self.assertNotEqual(tid, self.xnew(10)[1])  # random, never reused
+        self.assertEqual(self.req("GET", f"/v1/transfer/{tid}"), (409, b'{"size":0}'))  # not finished yet
+        self.assertEqual(self.xput(tid, b"01234", 0), (200, {"size": 5}))
+        self.assertEqual(self.xput(tid, b"xx", 0), (409, {"size": 5}))  # wrong offset: resume from here
+        self.assertEqual(self.xput(tid, b"56789", 5), (200, {"size": 10}))
+        self.assertEqual(self.xput(tid, b"x", 10)[0], 400)  # past the end
+        self.assertEqual(self.req("GET", f"/deck/v1/transfer/{tid}"), (200, b"0123456789"))
+        self.assertEqual(self.req("GET", f"/v1/transfer/{tid}?offset=7"), (200, b"789"))
+        self.assertEqual(self.req("GET", f"/v1/transfer/{tid}?offset=10"), (200, b""))
+        self.assertEqual(self.req("GET", f"/v1/transfer/{tid}?offset=11")[0], 400)
+        self.assertEqual(self.req("GET", f"/v1/transfer/{tid}?offset=x")[0], 400)
+        server.MAX_DOWNLOAD = 4
+        self.assertEqual(self.req("GET", f"/v1/transfer/{tid}?offset=2"), (200, b"2345"))  # capped: ask again
+        self.assertEqual(self.req("DELETE", f"/v1/transfer/{tid}")[0], 204)
+        self.assertEqual(self.req("GET", f"/v1/transfer/{tid}")[0], 404)
+        self.assertEqual(self.req("DELETE", f"/v1/transfer/{tid}")[0], 404)
+        self.assertFalse(os.path.exists(os.path.join(self.transfers, tid)))
+
+    def test_transfer_auth(self):
+        tid = self.xnew(4)[1]
+        self.assertEqual(self.xnew(4, token=None)[0], 401)
+        self.assertEqual(self.xnew(4, token="wrong")[0], 401)
+        for method, body in (("PUT", b"abcd"), ("GET", None), ("DELETE", None)):
+            self.assertEqual(self.req(method, f"/v1/transfer/{tid}?offset=0", body, token="wrong")[0], 401, method)
+        self.assertEqual(self.req("GET", f"/v1/transfer/{tid}")[0], 409)  # nothing was written or deleted
+
+    def test_transfer_limits(self):
+        self.assertEqual(self.xnew(0)[0], 400)
+        self.assertEqual(self.xnew(-1)[0], 400)
+        self.assertEqual(self.req("POST", "/v1/transfer?size=abc", b"")[0], 400)
+        self.assertEqual(self.xnew(server.MAX_TRANSFER + 1)[0], 413)
+        self.assertEqual(self.xnew(server.MAX_TRANSFER)[0], 200)
+        server.MAX_TRANSFERS = 2
+        self.assertEqual(self.xnew(5)[0], 200)
+        self.assertEqual(self.xnew(5)[0], 507)  # too many waiting
+        server.MAX_BODY = 10
+        server.MAX_TRANSFERS = 10
+        tid = self.xnew(100)[1]
+        self.assertEqual(self.xput(tid, b"x" * 11, 0)[0], 413)
+        self.assertEqual(self.xput(tid, b"", 0)[0], 400)
+
+    def test_transfer_disk_guard(self):
+        server.disk_usage = lambda path: types.SimpleNamespace(free=server.MIN_FREE + 10)
+        self.assertEqual(self.xnew(11)[0], 507)
+        tid = self.xnew(8)[1]
+        self.assertEqual(self.xnew(3)[0], 507)  # the first one's 8 bytes are still owed
+        server.disk_usage = lambda path: types.SimpleNamespace(free=server.MIN_FREE + 3)
+        self.assertEqual(self.xput(tid, b"abcd", 0)[0], 507)
+        self.assertEqual(os.path.getsize(os.path.join(self.transfers, tid)), 0)
+
+    def test_transfer_short_body_is_undone(self):
+        tid = self.xnew(8)[1]
+        self.xput(tid, b"abcd", 0)
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+            s.sendall(f"PUT /v1/transfer/{tid}?offset=4 HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n"
+                      "Content-Length: 4\r\n\r\nef".encode())
+            s.shutdown(socket.SHUT_WR)
+            self.assertIn(b" 400 ", s.recv(1024))
+        self.assertEqual(self.xput(tid, b"zz", 0), (409, {"size": 4}))  # back to the last whole chunk
+        self.assertEqual(self.xput(tid, b"efgh", 4), (200, {"size": 8}))
+
+    def test_transfer_path_tricks(self):
+        tid = self.xnew(4)[1]
+        for path in ("/v1/transfer/../../etc/passwd", "/v1/transfer/" + tid.upper(), "/v1/transfer/" + tid + "/x",
+                     "/v1/transfer/" + "0" * 32, "/v1/transfer/" + tid[:-1], "/v1/transfer/%2e%2e%2f" + tid,
+                     "/v1/transfer/" + tid + "%00", "/v1/transfers/" + tid):
+            self.assertEqual(self.req("GET", path)[0], 404, path)
+            self.assertEqual(self.req("PUT", path + "?offset=0", b"abcd")[0], 404, path)
+        os.symlink(os.path.join(self.outside, "victim"), os.path.join(self.transfers, "0" * 32))
+        self.assertEqual(self.req("PUT", "/v1/transfer/" + "0" * 32 + "?offset=0", b"abcd")[0], 404)  # not one of ours
+        self.assertFalse(os.path.exists(os.path.join(self.outside, "victim")))
+        self.assertEqual(os.listdir(self.outside), [])
+        self.assertEqual(self.req("PUT", f"/v1/transfer?offset=0", b"abcd")[0], 405)
+        self.assertEqual(self.req("POST", f"/v1/transfer/{tid}", b"")[0], 405)
+
+    def test_transfer_expiry(self):
+        tid = self.xnew(4)[1]
+        self.xput(tid, b"abcd", 0)
+        stray = os.path.join(self.transfers, "stray")
+        open(stray, "w").close()
+        self.assertEqual(server.cleanup_transfers(self.store), 0)
+        self.assertTrue(os.path.exists(stray))  # an hour's grace
+        server.now = lambda: time.time() + 86400 - 60
+        self.assertEqual(self.req("GET", f"/v1/transfer/{tid}")[0], 200)
+        server.now = lambda: time.time() + 86400 + 60
+        self.assertEqual(self.req("GET", f"/v1/transfer/{tid}")[0], 404)  # gone at once, before any cleanup
+        self.assertEqual(server.cleanup_transfers(self.store), 1)
+        self.assertEqual(os.listdir(self.transfers), [])
+
+    def test_transfer_logs_hide_ids(self):
+        captured, old = io.StringIO(), sys.stderr
+        sys.stderr = captured
+        try:
+            tid = self.xnew(4)[1]
+            self.xput(tid, b"SECRETBODY"[:4], 0)
+            self.req("GET", f"/v1/transfer/{tid}")
+            self.req("DELETE", f"/v1/transfer/{tid}")
+        finally:
+            sys.stderr = old
+        log = captured.getvalue()
+        self.assertIn("PUT /v1/transfer/<id> 200", log)
+        for secret in (tid, "SECR", TOKEN):
             self.assertNotIn(secret, log)
 
 

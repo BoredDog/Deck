@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Deck mailbox: holds opaque, already-encrypted blobs for the Mac <-> phone link,
-and takes plain-file backups into BACKUP_DIR.
+takes plain-file backups into BACKUP_DIR, and relays end-to-end encrypted Deck Drop files through TRANSFER_DIR.
 
-Contract: docs/sync.md, "Mailbox server API" and "Backups to the home server". Standard library
+Contract: docs/sync.md, "Mailbox server API", "Backups to the home server" and "Deck Drop". Standard library
 only. It never decrypts anything and never logs bodies, tokens, box ids or backup names.
 
 Env: DECK_TOKEN or DECK_TOKEN_FILE (required), DECK_DATA (default /data),
-     DECK_BACKUP (default /backup), DECK_HOST (default 127.0.0.1), DECK_PORT (default 7420).
+     DECK_BACKUP (default /backup), DECK_TRANSFERS (default $DECK_DATA/transfers), DECK_HOST (default 127.0.0.1), DECK_PORT (default 7420).
 """
 import base64
 import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -45,20 +46,28 @@ MAX_SEGMENTS = 8
 MAX_MTIME = 1 << 42        # ms, about the year 2109; keeps os.utime in range
 PART_EXPIRE = 7 * 86400    # seconds a .part file is kept after its last write
 
+TRANSFER_DIR = os.environ.get("DECK_TRANSFERS") or os.path.join(os.environ.get("DECK_DATA", "/data"), "transfers")
+MAX_TRANSFER = 16 << 30    # one relayed file, as sealed by the sender
+MAX_TRANSFERS = 64         # waiting at once, so tiny ones can't pile up
+TRANSFER_EXPIRE = 86400    # seconds from creation; the receiver normally deletes it as soon as it has it
+MAX_DOWNLOAD = 64 << 20    # one GET's bytes, so a download fits CONNECTION_LIMIT on a slow link; the client asks again
+
 now = time.time                 # tests replace this to move the clock
 disk_usage = shutil.disk_usage  # tests replace this to fake a full disk
 
-ROUTE = re.compile(r"/v1/(?:(health)|box/([0-9a-f]{32})/(mac|phone)|backup/(status|file))")
+ROUTE = re.compile(r"/v1/(?:(health)|box/([0-9a-f]{32})/(mac|phone)|backup/(status|file)|(transfer)(?:/([0-9a-f]{32}))?)")
 SLOT = re.compile(r"[a-z]{1,16}")
 LENGTH = re.compile(r"[0-9]{1,12}")
 BOX_ID = re.compile(r"[0-9a-fA-F]{32}")
 DEVICE = re.compile(r"[A-Za-z0-9_ .-]{1,40}")
 BACKUP_PATH = re.compile(r"/backup/.*", re.S)
+TRANSFER_ID = re.compile(r"/transfer/[0-9a-fA-F]{32}")
 QUERY = re.compile(r"\?.*", re.S)
 
 
 def hide(text):
-    """Box ids, backup names and query strings never reach the log."""
+    """Box ids, transfer ids, backup names and query strings never reach the log."""
+    text = TRANSFER_ID.sub("/transfer/<id>", text)
     return QUERY.sub("?<query>", BACKUP_PATH.sub("/backup/<backup>", BOX_ID.sub("<box>", text)))
 
 
@@ -83,6 +92,35 @@ def backup_target(device, path):
     if os.path.islink(final + ".part") or not os.path.realpath(final).startswith(root + os.sep):
         return None
     return final
+
+
+def transfer_path(tid):
+    """Only ids the server made (32 lowercase hex, checked by ROUTE and the table) ever become a path."""
+    return os.path.join(TRANSFER_DIR, tid)
+
+
+def cleanup_transfers(store):
+    """Deletes transfers older than TRANSFER_EXPIRE, and files no transfer owns. Returns how many transfers went."""
+    gone = store.xfer_expired()
+    for tid in gone:
+        try:
+            os.unlink(transfer_path(tid))
+        except FileNotFoundError:
+            pass
+    live = {tid for tid, _ in store.xfer_all()}
+    try:
+        names = os.listdir(TRANSFER_DIR)
+    except FileNotFoundError:
+        names = []
+    for name in names:
+        p = os.path.join(TRANSFER_DIR, name)
+        try:
+            # an hour's grace: a transfer being created right now has its row but maybe not yet in `live`
+            if name not in live and os.lstat(p).st_mtime < now() - 3600:
+                os.unlink(p)
+        except OSError:
+            pass
+    return len(gone)
 
 
 def file_size(path):
@@ -136,6 +174,7 @@ class Store:
             slot TEXT, at REAL NOT NULL, body BLOB NOT NULL)""")
         self.db.execute("CREATE INDEX IF NOT EXISTS msg_queue ON msg(box, q, id)")
         self.db.execute("CREATE INDEX IF NOT EXISTS msg_at ON msg(at)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS xfer (id TEXT PRIMARY KEY, size INTEGER NOT NULL, at REAL NOT NULL)")
         self.lock = threading.Lock()
         self.waiters = {}  # (box, q) -> [Condition, number of waiting requests]
         self.waiters_lock = threading.Lock()
@@ -215,6 +254,38 @@ class Store:
         with self.lock:
             return self.db.execute("DELETE FROM msg WHERE at < ?", (now() - EXPIRE_AFTER,)).rowcount
 
+    # --- transfers: only their size and age live here; the bytes are files in TRANSFER_DIR
+
+    def xfer_new(self, size):
+        """A new random transfer id, or None when MAX_TRANSFERS are already waiting."""
+        with self.lock:
+            if self.db.execute("SELECT COUNT(*) FROM xfer").fetchone()[0] >= MAX_TRANSFERS:
+                return None
+            tid = secrets.token_hex(16)
+            self.db.execute("INSERT INTO xfer (id, size, at) VALUES (?, ?, ?)", (tid, size, now()))
+            return tid
+
+    def xfer_size(self, tid):
+        """The transfer's full size, or None if there is no such transfer (or it has expired)."""
+        with self.lock:
+            row = self.db.execute("SELECT size FROM xfer WHERE id=? AND at >= ?", (tid, now() - TRANSFER_EXPIRE)).fetchone()
+        return row[0] if row else None
+
+    def xfer_drop(self, tid):
+        with self.lock:
+            self.db.execute("DELETE FROM xfer WHERE id=?", (tid,))
+
+    def xfer_all(self):
+        with self.lock:
+            return self.db.execute("SELECT id, size FROM xfer").fetchall()
+
+    def xfer_expired(self):
+        with self.lock:
+            cut = now() - TRANSFER_EXPIRE
+            ids = [r[0] for r in self.db.execute("SELECT id FROM xfer WHERE at < ?", (cut,))]
+            self.db.execute("DELETE FROM xfer WHERE at < ?", (cut,))
+        return ids
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "deck-mailbox"
@@ -269,6 +340,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(200, b"ok\n") if self.command == "GET" else self._reply(405, b"method not allowed\n")
         if m[4]:
             return self._backup(m[4], url.query)
+        if m[5]:
+            return self._transfer(m[6], url.query)
         if self.command == "PUT":
             return self._reply(405, b"method not allowed\n")
         try:
@@ -422,6 +495,117 @@ class Handler(BaseHTTPRequestHandler):
         fsync_dir(os.path.dirname(final))  # so the rename survives a power cut
         self._json({"state": "done", "size": size})
 
+    # --- transfers (Deck Drop relay): sealed by the sender, so only ciphertext is ever here
+
+    def _transfer(self, tid, raw_query):
+        try:
+            query = {k: int(v) for k, v in parse_qsl(raw_query)}
+        except ValueError:
+            return self._reply(400, b"bad query\n")
+        if tid is None:
+            return self._transfer_new(query) if self.command == "POST" else self._reply(405, b"method not allowed\n")
+        size = self.server.store.xfer_size(tid)
+        if size is None:
+            return self._reply(404, b"not found\n")
+        path = transfer_path(tid)
+        try:
+            if self.command == "PUT":
+                return self._transfer_put(path, size, query)
+            if self.command == "GET":
+                return self._transfer_get(path, size, query)
+            if self.command == "DELETE":
+                self.server.store.xfer_drop(tid)
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+                return self._reply(204, b"")
+            return self._reply(405, b"method not allowed\n")
+        except OSError as e:  # only the class and errno, never the id
+            sys.stderr.write(f"note: transfer storage error: {type(e).__name__} {e.errno}\n")
+            self._reply(500, b"storage error\n")
+
+    def _transfer_new(self, query):
+        size = query.get("size", 0)
+        if size > MAX_TRANSFER:
+            return self._reply(413, b"too large\n")
+        if size < 1:
+            return self._reply(400, b"bad size\n")
+        os.makedirs(TRANSFER_DIR, mode=0o700, exist_ok=True)
+        # Room for every waiting transfer to finish, plus this one, still leaving MIN_FREE.
+        owed = sum(max(0, n - file_size(transfer_path(t))) for t, n in self.server.store.xfer_all())
+        if disk_usage(TRANSFER_DIR).free - owed - size < MIN_FREE:
+            return self._json({"error": "disk full"}, 507)
+        tid = self.server.store.xfer_new(size)
+        if tid is None:
+            return self._json({"error": "too many transfers"}, 507)
+        os.close(os.open(transfer_path(tid), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        self._json({"id": tid})
+
+    def _transfer_put(self, path, size, query):
+        n = self._body_length()
+        if n is None:
+            return
+        offset = query.get("offset", -1)
+        server = self.server
+        with server.busy_lock:
+            busy = path in server.busy
+            server.busy.add(path)
+        if busy:
+            return self._refuse(n, 409, {"size": file_size(path)})
+        try:
+            have = file_size(path)
+            if offset != have:
+                return self._refuse(n, 409, {"size": have})
+            if n < 1 or have + n > size:
+                return self._refuse(n, 400, {"error": "bad range"})
+            if disk_usage(TRANSFER_DIR).free - n < MIN_FREE:
+                return self._refuse(n, 507, {"error": "disk full"})
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+            with open(fd, "ab") as f:
+                left = n
+                while left:
+                    try:
+                        piece = self.rfile.read(min(left, PIECE))
+                    except OSError:
+                        piece = b""
+                    if not piece:
+                        break
+                    f.write(piece)
+                    left -= len(piece)
+                if left:  # a cut-off body is undone, so what's stored always ends on a whole chunk the client sent
+                    f.flush()
+                    f.truncate(have)
+                    return self._reply(400, b"short body\n")
+                if have + n == size:
+                    os.fsync(f.fileno())
+            self._json({"size": have + n})
+        finally:
+            with server.busy_lock:
+                server.busy.discard(path)
+
+    def _transfer_get(self, path, size, query):
+        have = file_size(path)
+        if have < size:
+            return self._json({"size": have}, 409)
+        offset = query.get("offset", 0)
+        if not 0 <= offset <= size:
+            return self._reply(400, b"bad range\n")
+        n = min(size - offset, MAX_DOWNLOAD)
+        with open(path, "rb") as f:
+            f.seek(offset)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(n))
+            self.end_headers()
+            left = n
+            while left:
+                piece = f.read(min(left, PIECE))
+                if not piece:
+                    break
+                self.wfile.write(piece)
+                left -= len(piece)
+
     def _refuse(self, n, code, obj):
         """Reply without storing. The body is read first, so a client still sending gets the reply, not a reset."""
         left = n
@@ -502,6 +686,7 @@ def cleanup_loop(store):
         cleanup_parts()
         try:
             store.cleanup()
+            cleanup_transfers(store)
         except sqlite3.Error as e:
             sys.stderr.write(f"note: cleanup failed: {e}\n")
 
@@ -511,6 +696,7 @@ def main():
     store = Store(os.path.join(os.environ.get("DECK_DATA", "/data"), "mailbox.sqlite3"))
     store.cleanup()
     cleanup_parts()
+    cleanup_transfers(store)
     threading.Thread(target=cleanup_loop, args=(store,), daemon=True).start()
     host, port = os.environ.get("DECK_HOST", "127.0.0.1"), int(os.environ.get("DECK_PORT", "7420"))
     server = Server((host, port), store, token)
