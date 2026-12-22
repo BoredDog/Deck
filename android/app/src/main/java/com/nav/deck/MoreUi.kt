@@ -130,8 +130,10 @@ private fun YourMacPage(resumes: Int, push: (String) -> Unit, back: () -> Unit) 
         NotificationSection(resumes, firstTime = true, why = "Optional. Reminders, texts sent from your Mac, things it shares and Find my phone show as notifications.")
         if (snap != null) {
             FocusSection(snap.focus)
+            QuietSection(resumes)
             snap.media?.let { NowPlayingSection(it) }
         }
+        if (snap?.near == true) NearSection(resumes)
         PhoneSection(resumes, push)
         FindSection(resumes, push)
         // Android needs a notification to keep the connection open; turning its channel off hides it and the connection stays.

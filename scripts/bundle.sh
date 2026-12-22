@@ -64,6 +64,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSRemindersUsageDescription</key><string>Deck shows your tasks and lets you check them off. Nothing leaves your Mac.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NSLocalNetworkUsageDescription</key><string>Your phone finds this Mac on your Wi-Fi to use it as a remote. Only your linked phone can connect.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Your phone tells this Mac it's nearby over Bluetooth, so the Mac can lock when you walk away.</string>
   <key>NSBonjourServices</key><array><string>_deckdrop._tcp</string></array>
   <key>NSServices</key>
   <array>
