@@ -110,7 +110,7 @@ object DirectLink {
                 val served = runCatching {
                     s.tcpNoDelay = true
                     s.connect(InetSocketAddress(a, found.second), 3000)
-                    serve(s, link.key)
+                    serve(c, s, link.key)
                 }.isSuccess
                 runCatching { s.close() }
                 if (conn?.first === s) conn = null
@@ -166,7 +166,7 @@ object DirectLink {
     }
 
     /** The handshake, then the Mac's messages until the connection ends. Throws when it isn't this phone's Mac. */
-    private fun serve(s: Socket, key: ByteArray) {
+    private fun serve(c: Context, s: Socket, key: ByteArray) {
         s.soTimeout = 5000
         val input = DataInputStream(BufferedInputStream(s.getInputStream()))
         val challenge = read(input, 64)
@@ -182,6 +182,7 @@ object DirectLink {
         try {
             while (true) {
                 val m = session.receive(read(input, Direct.MAX_FRAME)) ?: return
+                if (m.optString("type").startsWith("call.")) Phone.handle(c, m)
                 if (m.optString("type") == "state") {
                     val a = m.optBoolean("access", true)
                     val md = m.optJSONObject("media")?.let {

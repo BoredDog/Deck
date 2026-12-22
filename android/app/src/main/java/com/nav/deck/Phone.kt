@@ -96,6 +96,18 @@ object Phone {
             .map { it.packageName to pm.getApplicationLabel(it).toString() }.sortedBy { it.second.lowercase() }
     }
 
+    // MARK: calls
+
+    fun callsOn(c: Context) = prefs(c).getBoolean("callsOn", false)
+
+    /**
+     * `call.ring` / `call.end`: straight to the Mac when the direct link is up, else through the mailbox. Slot `call`, so a
+     * `call.end` replaces a `call.ring` the Mac hasn't fetched yet.
+     */
+    fun sendCall(c: Context, type: String, vararg fields: Pair<String, Any>) {
+        if (!DirectLink.send(Mailbox.message(type, *fields))) LinkSync.post(c, type, *fields, slot = "call")
+    }
+
     // MARK: texts
 
     val smsPermissions = arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS)
@@ -206,6 +218,9 @@ object Phone {
             // Dismissed on the Mac (a banner closed, or its list cleared): clear it here too.
             "notify.dismiss" -> NotifyListener.dismiss((m.optJSONArray("keys")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList()) + m.optString("key"))
             "notify.reply" -> replyText(c, m)
+            "call.answer", "call.decline" -> if (!Relay.callStale(m.optLong("at"), System.currentTimeMillis())) {
+                NotifyListener.callAction(m.optString("key"), m.optString("type") == "call.answer")
+            }
         }
     }
 
@@ -314,12 +329,14 @@ class NotifyListener : NotificationListenerService() {
     private val textLast = HashMap<String, Long>()
     /** Each text notification's Reply action, for `notify.reply`. */
     private val replies = HashMap<String, Notification.Action>()
+    /** Ringing calls' Answer and Decline, for `call.answer` / `call.decline`. */
+    private val calls = HashMap<String, Pair<PendingIntent?, PendingIntent?>>()
 
     override fun onListenerConnected() { live = this }
     override fun onListenerDisconnected() { if (live === this) live = null }
 
     override fun onNotificationPosted(sbn: StatusBarNotification, map: RankingMap) {
-        if (live(sbn)) return
+        if (call(sbn) || live(sbn)) return
         if (LinkSync.link(this) == null) return
         val r = Ranking().also { map.getRanking(sbn.key, it) }
         val sms = if (Phone.textsOn(this)) Telephony.Sms.getDefaultSmsPackage(this) else null
@@ -363,6 +380,33 @@ class NotifyListener : NotificationListenerService() {
         }
     }
 
+    /**
+     * An incoming call (CATEGORY_CALL) goes as `call.ring` once, while Calls on Mac is on; `call.end` when it stops
+     * ringing (answered, declined, missed). True if it was a call.
+     */
+    private fun call(sbn: StatusBarNotification): Boolean {
+        val n = sbn.notification
+        if (n.category != Notification.CATEGORY_CALL || !Phone.callsOn(this) || LinkSync.link(this) == null) return false
+        val x = n.extras
+        if (!Relay.ringing(x.getInt(Notification.EXTRA_CALL_TYPE), n.fullScreenIntent != null)) {
+            if (calls.remove(sbn.key) != null) Phone.sendCall(this, "call.end", "key" to sbn.key)
+            return true
+        }
+        val acts = n.actions.orEmpty()
+        val (a, d) = Relay.callActions(acts.map { it.title?.toString().orEmpty() })
+        val answer = x.getParcelable(Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java) ?: a?.let { acts[it].actionIntent }
+        val decline = x.getParcelable(Notification.EXTRA_DECLINE_INTENT, PendingIntent::class.java) ?: d?.let { acts[it].actionIntent }
+        val first = sbn.key !in calls
+        calls[sbn.key] = answer to decline
+        if (first) {
+            val p = x.getParcelable(Notification.EXTRA_CALL_PERSON, android.app.Person::class.java)
+            val name = p?.name?.toString()?.takeIf { it.isNotBlank() } ?: x.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            val number = Relay.callNumber(p?.uri)
+            Phone.sendCall(this, "call.ring", "key" to sbn.key, "name" to name.take(200), "number" to (number ?: org.json.JSONObject.NULL))
+        }
+        return true
+    }
+
     /** Ongoing notifications of the chosen apps become live activities on the Mac. True if this one was one. */
     private fun live(sbn: StatusBarNotification): Boolean {
         val n = sbn.notification
@@ -380,6 +424,7 @@ class NotifyListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         // textLast is kept: a chat's next notification may repost messages already sent.
         replies.remove(sbn.key)
+        if (calls.remove(sbn.key) != null) Phone.sendCall(this, "call.end", "key" to sbn.key)
         if (liveLast.remove(sbn.key) != null) LinkSync.post(this, "live.end", "key" to sbn.key, slot = "live-${sbn.key}")
         if (sent.remove(sbn.key) != null) LinkSync.post(this, "notify.remove", "key" to sbn.key)
     }
@@ -393,6 +438,14 @@ class NotifyListener : NotificationListenerService() {
             // On the main thread, where the listener's callbacks use `sent` too.
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 for (k in keys.filter { it.isNotEmpty() }) { l.sent.remove(k); runCatching { l.cancelNotification(k) } }
+            }
+        }
+
+        /** Presses a ringing call's own Answer or Decline, as asked from the Mac. Nothing if it has stopped ringing. */
+        fun callAction(key: String, answer: Boolean) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                val pi = live?.calls?.get(key)?.let { if (answer) it.first else it.second }
+                runCatching { pi?.send() }
             }
         }
 

@@ -116,6 +116,30 @@ object Relay {
     fun liveProgress(progress: Int, max: Int, indeterminate: Boolean): Double? =
         if (indeterminate || max <= 0) null else (progress.toDouble() / max).coerceIn(0.0, 1.0)
 
+    /**
+     * Whether a call notification is still ringing. `callType` is CallStyle's EXTRA_CALL_TYPE (1 incoming, 2 ongoing,
+     * 3 screening; 0 when the dialer doesn't use CallStyle): without it, an incoming call is the one with a full-screen intent.
+     */
+    fun ringing(callType: Int, fullScreen: Boolean): Boolean = if (callType != 0) callType == 1 else fullScreen
+
+    /**
+     * Which of a call notification's actions answer and decline it, as indexes into `titles` (null when missing).
+     * By title first (English dialers); otherwise CallStyle's order: decline, then answer.
+     */
+    fun callActions(titles: List<String>): Pair<Int?, Int?> {
+        val t = titles.map { it.lowercase() }
+        val answer = t.indexOfFirst { "answer" in it || "accept" in it }.takeIf { it >= 0 }
+        val decline = t.indexOfFirst { "decline" in it || "reject" in it || "dismiss" in it || "hang up" in it }.takeIf { it >= 0 }
+        if (answer != null || decline != null) return answer to decline
+        return if (titles.size == 2) 1 to 0 else null to null
+    }
+
+    /** The caller's number from a Person's uri ("tel:+91…"), else null. */
+    fun callNumber(uri: String?): String? = uri?.takeIf { it.startsWith("tel:") }?.removePrefix("tel:")?.let { runCatching { java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it) }?.takeIf { it.isNotBlank() }
+
+    /** A `call.answer` / `call.decline` that waited over 45 s is for a call that has stopped ringing. */
+    fun callStale(at: Long, now: Long) = now - at > 45_000
+
     /** `location`: a fix (or the last known one) as the Mac reads it, or the reason there is none. */
     fun location(lat: Double, lon: Double, accuracy: Float, fixAt: Long, lastKnown: Boolean): Array<Pair<String, Any>> =
         arrayOf("ok" to true, "lat" to lat, "lon" to lon, "accuracy" to accuracy.toDouble(), "fixed" to fixAt, "lastKnown" to lastKnown)

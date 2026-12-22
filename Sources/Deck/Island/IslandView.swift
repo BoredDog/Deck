@@ -33,7 +33,9 @@ struct IslandView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let a = island.alert, island.expanded || island.inline != nil {
+        if case let .call(c) = island.activity, c.phase == .ringing || island.alert == nil {
+            CallView(call: c, expanded: island.expanded).transition(.blurReplace)
+        } else if let a = island.alert, island.expanded || island.inline != nil {
             // An alert over music: the music goes at once, the alert fades in as the pill finishes growing, and back.
             AlertMorph(island: island, alert: a, expanded: island.expanded).transition(.late)
         } else if island.alert == nil, case let .music(title, artist, playing) = island.activity {
@@ -54,6 +56,7 @@ private struct IslandPill: View {
 
     var body: some View {
         switch activity {
+        case .call: EmptyView()   // CallView
         case let .focus(left, progress, rest, paused):
             HStack(spacing: 5) {
                 Text(rest ? "☕︎" : "◉").font(.system(size: 10)).foregroundStyle(paused ? C.muted : C.lime)
@@ -186,6 +189,7 @@ private struct IslandCard: View {
                 IslandAlertRow(alert: a, lines: 3)   // an opened alert normally shows as AlertMorph
             } else {
                 switch island.activity {
+                case .call: EmptyView()   // CallView
                 case .focus: IslandFocusCard()
                 case .music: EmptyView()   // MusicMorph
                 case let .live(l):
@@ -295,6 +299,73 @@ private struct AlertMorph: View {
     private func send() {
         guard !reply.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         island.sendReply(reply)
+    }
+}
+
+/// A phone call. Ringing: the caller with Decline and Answer, open or not. Active: the caller and a timer in the pill;
+/// opened, Mute, Use phone (or Use Mac) and End. A call forwarded from the phone has no voice here, so it only rings.
+private struct CallView: View {
+    let call: PhoneCall
+    let expanded: Bool
+    private let red = Color(hex: 0xf85149)
+
+    var body: some View {
+        if call.phase == .ringing {
+            HStack(spacing: 10) {
+                Image(systemName: "phone.fill").font(.system(size: 12)).foregroundStyle(C.lime).frame(width: 16)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(call.title).font(F.ui(13, medium: true)).lineLimit(1)
+                    Text(call.handsFree ? "Calling" : "Calling · answers on the phone").font(F.ui(10)).foregroundStyle(C.text2).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                round("phone.down.fill", "Decline", fill: red, ink: .white) { Calls.shared.decline() }
+                round("phone.fill", "Answer", fill: C.lime, ink: .black) { Calls.shared.answer() }
+            }
+            .padding(.leading, 14).padding(.trailing, 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if expanded {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(call.title).font(F.ui(14, medium: true)).lineLimit(1)
+                    Spacer(minLength: 8)
+                    timer.font(F.mono(12)).foregroundStyle(C.text2)
+                }
+                HStack(spacing: 8) {
+                    Button(call.muted ? "Unmute" : "Mute") { Calls.shared.toggleMute() }.buttonStyle(.pill)
+                    Button(call.onMac ? "Use phone" : "Use Mac") { Calls.shared.toggleAudio() }.buttonStyle(.pill)
+                    Spacer(minLength: 0)
+                    Button { Calls.shared.end() } label: {
+                        Text("End").font(F.ui(12, medium: true)).foregroundStyle(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 6).background(red, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(IslandGeometry.cardPad)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: call.muted ? "mic.slash.fill" : "phone.fill").font(.system(size: 9)).foregroundStyle(C.lime)
+                Text(call.title).font(F.ui(11)).lineLimit(1)
+                Spacer(minLength: 0)
+                timer.font(F.mono(11)).foregroundStyle(C.text2)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    private var timer: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { t in Text(PhoneCall.clock(t.date.timeIntervalSince(call.since ?? t.date))) }
+    }
+
+    private func round(_ symbol: String, _ label: String, fill: Color, ink: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(ink)
+                .frame(width: 32, height: 32).background(fill, in: Circle()).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 

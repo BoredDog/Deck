@@ -58,8 +58,24 @@ Companion messages (stages 2 and 3). Every one is a normal sealed message in the
 | `live.update` | phone → mac | `key`, `app` (label), `title`, `text`, `progress` (0..1 or null) | The ongoing notification of a chosen app (default: Zomato, Swiggy, Uber, Ola, Rapido, Blinkit, Zepto, the clock's timers) shown as `Island.live` with key `phone:<key>`. Sent at once the first time and when the title changes, else at most once per 5 s per key. Slot `live-<key>`. |
 | `live.end` | phone → mac | `key` | `Island.endLive` for `phone:<key>`. Sent when the notification is removed. Slot `live-<key>`. |
 | `notes` | mac → phone | `notes`: see "Notes" below. Posted with slot `notes` | Replaces the phone's copy of the notes. |
+| `call.ring` | phone → mac | `key` (the call notification's key), `name` (the CallStyle person's name, else the notification title), `number` (from the person's `tel:` uri, or null). Slot `call`. | While Calls on Mac is on (More), an incoming call notification (CATEGORY_CALL that is still ringing: CallStyle type incoming, or with a full-screen intent when the dialer doesn't use CallStyle) is sent once per key. Mac: the Island rings with the caller, Decline and Answer (see "Calls"). Ignored when the message is over 45 s old. |
+| `call.end` | phone → mac | `key`. Slot `call`, so it replaces a `call.ring` still waiting. | Sent when that notification stops ringing (answered, declined, missed) or is removed. The Mac drops the forwarded call. |
+| `call.answer`, `call.decline` | mac → phone | `key` (from `call.ring`) | The phone fires that notification's own Answer or Decline (CallStyle's answer/decline intents, else the action titled Answer/Accept or Decline/Reject/Dismiss/Hang up, else the second and first of two actions). Ignored when over 45 s old or the call stopped ringing. The voice stays on the phone. |
 
 Size: the server takes 8 MiB per message, so the raw file limit is 6,000,000 bytes (base64 + encryption overhead). Bigger files get a plain "Too big to send (max 6 MB)" message on the sending side.
+
+## Calls
+
+Two ways, and never both for one call:
+
+1. **Bluetooth hands-free** (Mac: Settings → Phone → Calls on this Mac, off by default). The Mac acts like a car kit (IOBluetoothHandsFreeDevice) for the paired phone picked there (default: the paired phone named like the linked phone, or the only one). It connects at launch and when switched on; when the phone is away or refuses, it retries after 30 s, doubling to 5 min, and at once after the Mac wakes. Hands-free gives the number only; the name comes from a `call.ring` whose number matches (last 9 digits; an unknown number matches) and that arrived within the last minute. Answer = `acceptCall` (and `transferAudioToComputer` if the audio didn't open). Opened during a call: Mute (`inputMuted`, the Mac's microphone only), Use phone / Use Mac (`transferAudioToPhone` / `transferAudioToComputer`), End (`endCall`). Every delegate event is logged: subsystem `com.nav.deck`, category `calls`.
+2. **Forwarded** (no hands-free connection). A `call.ring` rings the Island with Decline and Answer, marked "answers on the phone". They send `call.decline` / `call.answer`; the voice stays on the phone, and the Island lets go at once.
+
+While hands-free is connected, a `call.ring` only names the hands-free call. If hands-free hasn't rung within 2 s of it, the forwarded call rings instead, and hands-free takes it over (keeping the name) if it rings later.
+
+On the Island a call comes before everything else. Ringing: a 320 × 44 pill with the caller, Decline (red) and Answer (lime), over any alert and also over full-screen apps. Active: the caller and a timer in the pill; opened, Mute, Use phone and End. The card closes when the call ends.
+
+Delay: call messages go over the direct link when the phone's Remote screen has it open, else the mailbox. Through the mailbox both sides are long-polling, so a message usually lands in about 1–3 s (an HTTPS POST through Funnel, then the other side's waiting poll returns), plus up to 1 s if the Mac's poll is in its pause. A call rings for about 30 s, so there is time to answer. Not measured on the user's setup.
 
 ## Notes
 
@@ -203,9 +219,10 @@ Messages, phone → Mac (JSON, after the hello):
 | `text` | `text` (at most 1000 characters) | Types it as Unicode, emoji included. |
 | `key` | `key`: `return`, `backspace`, `tab`, `space`, `escape`, `left`, `right`, `up`, `down`, `delete`, `home`, `end`, or one US-layout letter, digit or punctuation key; `mods` (optional): any of `cmd`, `ctrl`, `alt`, `shift` | Presses the key with those modifiers held (a capital letter adds Shift), so `c` + `cmd` is ⌘C. |
 | `op` | `op`: a `media.*` or `slides.*` op as in the mailbox, or a focus op | Runs it at once. Other ops are ignored here and go through the mailbox. |
+| `call.ring`, `call.end` | as in the mailbox (with `id`, `at`) | As from the mailbox. The phone sends them here when connected, else through the mailbox. |
 | `ping` | none | Sent every 5 s. The Mac ignores it. If the Mac has gone away, writing it fails, and the phone starts over. |
 
-Mac → phone: `ok`, then `state` = `{"type":"state","access":bool,"media":<as in the snapshot, or null>}`. A `state` goes out after the hello, 0.6 s after a music op, and when Accessibility changed since the last one (checked on input, at most every 3 s).
+Mac → phone: `call.answer` / `call.decline` (`key`, `at`) when the phone is connected, else they go through the mailbox. Also `ok`, then `state` = `{"type":"state","access":bool,"media":<as in the snapshot, or null>}`. A `state` goes out after the hello, 0.6 s after a music op, and when Accessibility changed since the last one (checked on input, at most every 3 s).
 
 The phone sends music and slides commands over this link when it is connected, and through the mailbox otherwise. It sends trackpad and keyboard input only over this link. When the phone isn't on Wi-Fi, or the Mac doesn't show up there within 6 s, the Remote screen says: "Trackpad and keyboard need your phone on the same Wi-Fi as your Mac." Pointer, typing and slides need Accessibility on the Mac. Settings → Phone says when it is missing, and the phone shows a line when `access` is false. While the Slides remote is showing, the volume keys go to the next and previous slide.
 

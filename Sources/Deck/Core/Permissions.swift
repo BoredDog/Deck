@@ -2,7 +2,7 @@ import AppKit
 
 /// A short note from Deck, shown once right before macOS asks for a permission, saying why.
 enum Permission: String, CaseIterable {
-    case calendar, notifications, accessibility, location, automation, audioCapture, fullDiskAccess, loginItems, keychain, adminPassword, phoneLink, remoteControl, phoneNearby
+    case calendar, notifications, accessibility, location, automation, audioCapture, fullDiskAccess, loginItems, keychain, adminPassword, phoneLink, remoteControl, phoneNearby, calls
 
     var title: String {
         switch self {
@@ -19,6 +19,7 @@ enum Permission: String, CaseIterable {
         case .phoneLink: "Deck would like to sync with your phone"
         case .remoteControl: "Deck needs Accessibility to use your phone as a remote"
         case .phoneNearby: "Deck would like to use Bluetooth"
+        case .calls: "Deck would like to use Bluetooth for your phone's calls"
         }
     }
 
@@ -50,6 +51,8 @@ enum Permission: String, CaseIterable {
             "So your phone can move the pointer, click, scroll, type and change slides on this Mac. Only your linked phone can do this, on the same Wi-Fi. If you say no, music controls from the phone still work."
         case .phoneNearby:
             "So this Mac can tell when your phone is close and lock when you walk away. Your phone sends a short code that changes every 10 minutes; only this Mac can match it. If you say no, the Mac never locks on its own."
+        case .calls:
+            "So this Mac can connect to your paired phone like a car kit: see who is calling, answer, and talk through the Mac's microphone and speakers. Nothing is recorded. If you say no, calls stay on your phone."
         }
     }
 

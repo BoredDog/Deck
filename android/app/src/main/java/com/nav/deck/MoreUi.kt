@@ -279,6 +279,7 @@ private fun PhoneSection(resumes: Int, push: (String) -> Unit) {
     val prefs = remember { Phone.prefs(ctx) }
     var notifyOn by remember { mutableStateOf(Phone.notifyOn(ctx)) }
     var textsOn by remember { mutableStateOf(prefs.getBoolean("textsOn", false)) }
+    var callsOn by remember { mutableStateOf(Phone.callsOn(ctx)) }
     var access by remember { mutableStateOf(Phone.notifyAccess(ctx)) }
     var smsOk by remember { mutableStateOf(Phone.smsAllowed(ctx)) }
     // Asked Android and it said no: maybe "restricted settings", which sideloaded apps get.
@@ -309,11 +310,16 @@ private fun PhoneSection(resumes: Int, push: (String) -> Unit) {
             textsOn = !textsOn
             if (!textsOn || smsOk) Phone.setTexts(ctx, textsOn) else prefs.edit().putBoolean("textsOn", true).apply()
         }
+        ToggleRow("Calls on Mac", if (callsOn && !access) "Needs notification access" else null, callsOn) {
+            callsOn = !callsOn
+            prefs.edit().putBoolean("callsOn", callsOn).apply()
+        }
         ActionRow("Send clipboard to Mac") { said = Phone.sendClipboard(ctx) }
     }
-    if (notifyOn && !access) Section(
-        "Notifications on Mac",
-        "Deck sends notifications from the apps you choose to your Mac. Android asks you to allow notification access for Deck first.",
+    if ((notifyOn || callsOn) && !access) Section(
+        if (notifyOn) "Notifications on Mac" else "Calls on Mac",
+        if (notifyOn) "Deck sends notifications from the apps you choose to your Mac. Android asks you to allow notification access for Deck first."
+        else "Deck shows who is calling on your Mac, and answers or declines from there. Android asks you to allow notification access for Deck first.",
     ) {
         ActionRow("Allow notification access") { notifyTried = true; ctx.startActivity(Phone.notifySettings(ctx)) }
         if (notifyTried) RestrictedHint()

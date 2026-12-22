@@ -106,6 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Updater.shared.start()
             Fans.shared.restore()
             MailboxClient.shared.startIfLinked()
+            Calls.shared.apply()
             Island.shared.apply()
             LoginItem.enableOnFirstRun()
             // Started quietly at login: no window, everything else runs in the background.
