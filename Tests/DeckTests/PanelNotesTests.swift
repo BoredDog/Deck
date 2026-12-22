@@ -16,7 +16,23 @@ import Textual
     }
 
     func testMenuBarOrderPutsEverydayTilesFirstAndTheEqualizerWithTheExtras() {
-        XCTAssertEqual(PanelTile.menuBar, [.quickAdd, .focus, .next, .today, .nowPlaying, .note, .download, .clipboard, .equalizer, .awake])
+        XCTAssertEqual(PanelTile.menuBar, [.quickAdd, .focus, .next, .today, .phone, .nowPlaying, .note, .fans, .download, .clipboard, .equalizer, .awake])
+    }
+
+    func testNewTilesAreSwitchedOnOnceForCustomisedPanels() {
+        let d = UserDefaults(suiteName: "deck.test.tiles.\(UUID().uuidString)")!
+        d.set("focus,note", forKey: PanelTile.menuBarKey)
+        PanelTile.addNewTiles(d)
+        let list = d.string(forKey: PanelTile.menuBarKey)!
+        XCTAssertTrue(PanelTile.isOn(.phone, in: list))
+        XCTAssertTrue(PanelTile.isOn(.fans, in: list))
+        XCTAssertNil(d.string(forKey: PanelTile.quickPanelKey))   // never customised: keeps following the defaults
+        XCTAssertTrue(PanelTile.isOn(.phone, in: PanelTile.defaults) && PanelTile.isOn(.fans, in: PanelTile.defaults))
+        // Switched off afterwards: stays off.
+        d.set(PanelTile.set(.fans, false, in: list), forKey: PanelTile.menuBarKey)
+        PanelTile.addNewTiles(d)
+        XCTAssertFalse(PanelTile.isOn(.fans, in: d.string(forKey: PanelTile.menuBarKey)!))
+        XCTAssertTrue(PanelTile.quickPanel.contains(.phone) && PanelTile.quickPanel.contains(.fans))
     }
 
     func testOptionDoubleTap() {

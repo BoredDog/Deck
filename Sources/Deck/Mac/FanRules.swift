@@ -62,3 +62,16 @@ struct SensorFollower {
         return .set(rpm)
     }
 }
+
+extension FanProfile {
+    /// One word, for the panels' Fans button and mode pills.
+    var short: String {
+        switch name { case "Automatic": "Auto"; case "Max cooling": "Max"; default: name }
+    }
+
+    /// The built-in mode after `current` (a preset's name), for the Fans button: Automatic after the last, or after a custom one.
+    static func next(after current: String?) -> FanProfile {
+        let i = builtIn.firstIndex { $0.name == current }.map { $0 + 1 } ?? 0
+        return builtIn[i % builtIn.count]
+    }
+}

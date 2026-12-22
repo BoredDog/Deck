@@ -4,13 +4,13 @@ import EventKit
 
 /// Tiles the menu bar panel and the quick panel can show. Each panel keeps its own comma-separated list of the ones turned on.
 enum PanelTile: String, CaseIterable, Identifiable {
-    case quickAdd, focus, next, today, download, nowPlaying, equalizer, note, clipboard, awake, tasks, weather, mac, drop
+    case quickAdd, focus, next, today, download, nowPlaying, equalizer, note, clipboard, awake, tasks, weather, mac, drop, phone, fans
     var id: String { rawValue }
 
     static let menuBarKey = "menuBarTiles", quickPanelKey = "quickPanelTiles"
-    /// In the order the menu bar panel shows them (the phone row sits between Today and Now playing).
-    static let menuBar: [PanelTile] = [.quickAdd, .focus, .next, .today, .nowPlaying, .note, .download, .clipboard, .equalizer, .awake]
-    static let quickPanel: [PanelTile] = [.quickAdd, .focus, .next, .today, .tasks, .note, .download, .nowPlaying, .clipboard, .awake, .weather, .mac, .drop]
+    /// In the order each panel shows them.
+    static let menuBar: [PanelTile] = [.quickAdd, .focus, .next, .today, .phone, .nowPlaying, .note, .fans, .download, .clipboard, .equalizer, .awake]
+    static let quickPanel: [PanelTile] = [.phone, .fans, .nowPlaying, .focus, .next, .today, .quickAdd, .tasks, .note, .download, .clipboard, .awake, .weather, .mac, .drop]
     /// Everything but clipboard history, which stays private unless asked for.
     static let defaults = allCases.filter { $0 != .clipboard }.map(\.rawValue).joined(separator: ",")
 
@@ -30,15 +30,17 @@ enum PanelTile: String, CaseIterable, Identifiable {
         case .weather: "Weather"
         case .mac: "Mac status"
         case .drop: "Drop spots"
+        case .phone: "Phone"
+        case .fans: "Fans"
         }
     }
 
     /// Tiles added after someone customised their panels are switched on once, so they can find them.
-    static func addNewTiles() {
-        let d = UserDefaults.standard
+    static func addNewTiles(_ d: UserDefaults = .standard) {
         // The equalizer became an extra: fold it once for people who had it open, then their choice sticks again.
         if !d.bool(forKey: "menuEQFolded") { d.set(true, forKey: "menuEQFolded"); d.set(false, forKey: CollapsedEqualizer.openKey) }
-        for (tile, flag) in [(PanelTile.today, "panelTilesAddedToday"), (.quickAdd, "panelTilesAddedQuickAdd")] where !d.bool(forKey: flag) {
+        for (tile, flag) in [(PanelTile.today, "panelTilesAddedToday"), (.quickAdd, "panelTilesAddedQuickAdd"),
+                           (.phone, "panelTilesAddedPhone"), (.fans, "panelTilesAddedFans")] where !d.bool(forKey: flag) {
             d.set(true, forKey: flag)
             for key in [menuBarKey, quickPanelKey] { if let list = d.string(forKey: key) { d.set(set(tile, true, in: list), forKey: key) } }
         }
@@ -72,9 +74,10 @@ struct MenuBarPanel: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
             if on(.today) { StudyTodayTile() }
-            PhoneRow()
+            if on(.phone) { PhonePanelTile(actions: true) }
             if on(.nowPlaying) { NowPlayingTile() }
             if on(.note) { QuickNoteTile() }
+            if on(.fans) { FansPanelTile() }
             // Extras: smaller, below the everyday tiles.
             if on(.download) { DownloadTile() }
             if on(.clipboard) { ClipboardTile() }
@@ -96,7 +99,8 @@ struct MenuBarPanel: View {
         .background(PanelWindowFitter(height: height))
         .background(C.bg)
         .foregroundStyle(C.text)
-        .onAppear { Clipboard.shared.start() }
+        .onAppear { Clipboard.shared.start(); Fans.shared.start() }
+        .onDisappear { Fans.shared.stop() }
         .showsNowPlaying()
     }
 }

@@ -12,6 +12,8 @@ import UserNotifications
         var name: String, battery: Int, charging: Bool
         /// The phone sends texts as notifications (`notify.text`): then only those alert, not `sms.threads`. Nil from older phones.
         var textAlerts: Bool? = nil
+        /// Do Not Disturb is on, and whether Deck may change it (`quiet`). Nil from older phones.
+        var quiet: Bool? = nil, quietAccess: Bool? = nil
     }
     struct Note: Codable, Identifiable, Equatable { var id: String, app: String, title: String, text: String, at: Date }
     struct Sms: Codable, Identifiable, Equatable { var id: String, at: Double, body: String, out: Bool }
@@ -214,6 +216,12 @@ import UserNotifications
     }
 
     func ring() async { await send("ring", done: "Ringing \(phoneName). Stop it there.") }
+
+    /// The phone's Do Not Disturb. Shown as asked until the phone's next status says what it did.
+    func quiet(_ on: Bool) async {
+        guard await send("quiet", ["on": on], done: on ? "Do Not Disturb on" : "Do Not Disturb off") else { return }
+        phone?.quiet = on
+    }
 
     /// Any size, through Deck Drop. Returns the line to show (also kept in `status`).
     @discardableResult func sendFile(_ url: URL) async -> String {

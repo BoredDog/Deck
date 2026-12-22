@@ -36,6 +36,22 @@ class NearTests {
         assertEquals(null to null, Quiet.step(false, ALL, null))
     }
 
+    @Test fun macQuietButtonOnlyTurnsOffDeckDnd() {
+        assertEquals(PRIORITY to "manual", Quiet.remoteStep(true, ALL, null))
+        assertEquals(null to "manual", Quiet.remoteStep(true, PRIORITY, "on"))   // focus's DND now outlasts focus
+        assertEquals(null, Quiet.remoteStep(true, PRIORITY, null))               // already on (yours): nothing
+        assertEquals(ALL to "left", Quiet.remoteStep(false, PRIORITY, "manual"))
+        assertEquals(ALL to "left", Quiet.remoteStep(false, PRIORITY, "on"))
+        assertEquals(null, Quiet.remoteStep(false, PRIORITY, null))              // yours: left on
+        assertEquals(null, Quiet.remoteStep(false, ALARMS, "manual"))            // you changed it: yours
+        // The focus sync keeps a manual DND through and after focus, and lets go once you change it.
+        assertEquals(null to "manual", Quiet.step(true, PRIORITY, "manual"))
+        assertEquals(null to "manual", Quiet.step(false, PRIORITY, "manual"))
+        assertEquals(null to "left", Quiet.step(true, ALL, "manual"))
+        assertEquals(null to null, Quiet.step(false, ALL, "manual"))
+        assertEquals(null to null, Quiet.step(false, ALL, "left"))
+    }
+
     @Test fun focusingNeedsARunningFocusPhase() {
         val f = Focus(running = true, paused = false, phase = "focus", remaining = 600, todayMinutes = 0, streak = 0, gotAt = 1_000)
         assertTrue(Quiet.focusing(f, 2_000))

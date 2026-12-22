@@ -34,6 +34,7 @@ import AppKit
             p.animator().alphaValue = 1
         }
         SystemMonitor.shared.startPolling()
+        Fans.shared.start()
         NowPlaying.shared.viewing(true)
 
         // A click in other apps, or in Deck's other windows, closes the panel when the button comes up.
@@ -65,6 +66,7 @@ import AppKit
         clickMonitors.forEach(NSEvent.removeMonitor)
         clickMonitors = []
         SystemMonitor.shared.stopPolling()
+        Fans.shared.stop()
         NowPlaying.shared.viewing(false)
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.15
@@ -97,6 +99,7 @@ private final class SlidePanel: NSPanel {
     override func cancelOperation(_ sender: Any?) { MainActor.assumeIsolated { QuickPanel.shared.hide() } }
 }
 
+/// Control Center style: a header, a grid of quick buttons, then the tiles switched on in Settings.
 struct QuickPanelView: View {
     @AppStorage("theme") private var themeID = Accent.all[0].id
     @AppStorage(PanelTile.quickPanelKey) private var tiles = PanelTile.defaults
@@ -105,7 +108,11 @@ struct QuickPanelView: View {
         let on = { PanelTile.isOn($0, in: tiles) }
         ScrollView {
             VStack(spacing: 8) {
-                if on(.quickAdd) { QuickAddTile() }
+                PanelHeader()
+                QuickButtons()
+                if on(.phone) { PhonePanelTile() }
+                if on(.fans) { FansPanelTile() }
+                if on(.nowPlaying) { NowPlayingTile() }
                 if on(.focus) || on(.next) {
                     HStack(alignment: .top, spacing: 8) {
                         if on(.focus) { FocusTile().frame(maxHeight: .infinity) }
@@ -113,11 +120,11 @@ struct QuickPanelView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
+                if on(.today) { StudyTodayTile() }
+                if on(.quickAdd) { QuickAddTile() }
                 if on(.tasks) { TasksTile() }
                 if on(.note) { QuickNoteTile() }
                 if on(.download) { DownloadTile() }
-                if on(.today) { StudyTodayTile() }
-                if on(.nowPlaying) { NowPlayingTile() }
                 if on(.clipboard) { ClipboardTile() }
                 if on(.awake) { Tile { KeepAwakeControls() }.fixedSize(horizontal: false, vertical: true) }
                 if on(.weather) { WeatherTile().fixedSize(horizontal: false, vertical: true) }
@@ -146,6 +153,70 @@ struct QuickPanelView: View {
         if tool == .convert { Incoming.shared.convert = urls } else { Incoming.shared.compress = urls }
         QuickPanel.shared.hide()
         MainWindow.open()
+    }
+}
+
+/// The time in dot-matrix figures over the faint dot grid, with the date.
+private struct PanelHeader: View {
+    var body: some View {
+        TimelineView(.everyMinute) { ctx in
+            HStack(alignment: .lastTextBaseline) {
+                Text(clock(ctx.date)).font(F.dot(44)).monospacedDigit()
+                Spacer()
+                CapsLabel(text: ctx.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 20)
+            .padding(.bottom, 10)
+            .background(DotGrid())
+        }
+    }
+}
+
+/// Three a row: Mac switches, then the phone's (dimmed until a phone is linked).
+private struct QuickButtons: View {
+    @ObservedObject private var awake = KeepAwake.shared
+    @ObservedObject private var focus = FocusTimer.shared
+    @ObservedObject private var fans = Fans.shared
+    @ObservedObject private var client = MailboxClient.shared
+    @ObservedObject private var companion = Companion.shared
+
+    var body: some View {
+        let phone = client.linked
+        let mode = fans.activeProfile
+        let canFan = fans.hasFans && !fans.fans.isEmpty && Blocker.helper.status == .enabled
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+            QuickButton(icon: "cup.and.saucer", title: "Awake", on: awake.on) { awake.on.toggle() }
+            QuickButton(icon: "timer", title: focus.running ? focus.remainingText : "Focus", on: focus.running) {
+                if focus.running { focus.stop() } else {
+                    let m = UserDefaults.standard.integer(forKey: FocusKey.minutes)
+                    focus.start(minutes: m > 0 ? m : 25)
+                }
+            }
+            // "Fans quiet", not "Quiet": that word is the phone's Do Not Disturb button.
+            let auto = mode == FanProfile.builtIn[0].name
+            QuickButton(icon: "fanblades", title: !canFan || auto ? "Fans" : "Fans " + (FanProfile.builtIn.first { $0.name == mode }?.short ?? "custom"),
+                        on: canFan && !auto, enabled: canFan) {
+                fans.apply(FanProfile.next(after: mode))
+            }
+            QuickButton(icon: "bell.and.waves.left.and.right", title: "Ring", enabled: phone) { Task { await companion.ring() } }
+            QuickButton(icon: "moon", title: "Quiet", on: companion.phone?.quiet == true,
+                        enabled: phone && companion.phone?.quietAccess != false) {
+                Task { await companion.quiet(companion.phone?.quiet != true) }
+            }
+            QuickButton(icon: "arrow.up.forward.app", title: "Send", enabled: phone) { send() }
+        }
+    }
+
+    /// Files to the phone through Deck Drop. The panel steps aside so the file picker isn't under it.
+    private func send() {
+        QuickPanel.shared.hide()
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK, !panel.urls.isEmpty { Drop.shared.send(panel.urls) }
     }
 }
 

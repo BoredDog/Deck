@@ -46,6 +46,17 @@ targets:
       # Now Playing for any app (mediaremote-adapter, BSD-3).
       - path: Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl
         buildPhase: resources
+      # Fonts shared with the phone app (SIL OFL 1.1), found through ATSApplicationFontsPath.
+      - path: android/app/src/main/res/font
+        buildPhase:
+          copyFiles:
+            destination: resources
+            subpath: Fonts
+      - path: android/app/src/main/assets/LICENSE-fonts.txt
+        buildPhase:
+          copyFiles:
+            destination: resources
+            subpath: Fonts
       # Website-blocker daemon definition, registered with SMAppService.
       - path: Vendor/helper/com.nav.deck.helper.plist
         buildPhase:
@@ -111,6 +122,7 @@ targets:
         LSMinimumSystemVersion: "15.0"
         LSApplicationCategoryType: public.app-category.productivity
         NSHighResolutionCapable: true
+        ATSApplicationFontsPath: Fonts
         NSCalendarsFullAccessUsageDescription: Deck shows your events and adds the ones you type in. Nothing leaves your Mac.
         NSRemindersFullAccessUsageDescription: Deck shows your tasks and lets you check them off. Nothing leaves your Mac.
         NSAppleEventsUsageDescription: Deck controls Spotify and Music for you, exports Pages, Numbers and Keynote files you ask it to convert, and blocks distracting websites while you focus.

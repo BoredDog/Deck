@@ -243,3 +243,37 @@ struct FanReadout: View {
         }
     }
 }
+
+/// The panels' fan tile: temperature, each fan's speed, and the built-in modes. Hidden on Macs without a fan.
+/// Reads nothing itself: each panel starts and stops `Fans` while it's open.
+struct FansPanelTile: View {
+    @ObservedObject private var f = Fans.shared
+
+    var body: some View {
+        if f.hasFans {
+            Tile {
+                HStack(alignment: .firstTextBaseline) {
+                    CapsLabel(text: "Fans")
+                    Spacer()
+                    CapsLabel(text: f.temperature("avg") != nil ? "CPU" : "Hottest", color: C.muted)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text((f.temperature("avg") ?? f.temperature("max")).map { "\(Int($0.rounded()))°" } ?? "–").font(F.dot(34)).monospacedDigit()
+                    Spacer(minLength: 0)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        ForEach(f.fans) { fan in
+                            Text((f.fans.count > 1 ? "\(fan.id + 1) · " : "") + (fan.rpm < 1 ? "resting" : "\(Int(fan.rpm.rounded())) rpm"))
+                                .font(F.mono(11)).foregroundStyle(C.text2).monospacedDigit()
+                        }
+                    }
+                }
+                if Blocker.helper.status == .enabled {
+                    PillPicker(selection: Binding(get: { f.activeProfile ?? "" }, set: { name in
+                        if let p = FanProfile.builtIn.first(where: { $0.name == name }) { f.apply(p) }
+                    }), options: FanProfile.builtIn.map { ($0.short, $0.name) })
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

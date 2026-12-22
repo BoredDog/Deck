@@ -67,4 +67,24 @@ enum F {
     static let big = ui(32, medium: true)
     static let label = ui(12)
     static let body = ui(13)
+
+    // Nothing-style type, as on the phone: Doto (round dot matrix) for big numbers, Space Grotesk for text.
+    // Bundled in Deck.app/Contents/Resources/Fonts (ATSApplicationFontsPath); `swift test` has neither, so both fall back.
+    private static let hasDoto = NSFontManager.shared.availableFontFamilies.contains("Doto")
+    private static let hasGrotesk = NSFontManager.shared.availableFontFamilies.contains("Space Grotesk")
+    private static let rond = 0x524F_4E44, wght = 0x7767_6874   // 'ROND', 'wght' axis tags
+
+    /// Variable fonts default to an instance we don't want (Space Grotesk to Light), so the axes are set explicitly.
+    private static func variable(_ family: String, _ size: CGFloat, _ axes: [Int: Double]) -> Font {
+        let d = NSFontDescriptor(fontAttributes: [.family: family, .variation: axes])
+        return NSFont(descriptor: d, size: size).map { Font($0 as CTFont) } ?? .system(size: size)
+    }
+
+    /// Doto, bold with round dots; the regular UI font, medium, without it.
+    static func dot(_ size: CGFloat) -> Font { hasDoto ? variable("Doto", size, [rond: 100, wght: 800]) : ui(size, medium: true) }
+
+    /// Space Grotesk 400/500; Inter or the system font without it.
+    static func text(_ size: CGFloat, medium: Bool = false) -> Font {
+        hasGrotesk ? variable("Space Grotesk", size, [wght: medium ? 500 : 400]) : ui(size, medium: medium)
+    }
 }

@@ -114,4 +114,12 @@ final class FanRulesTests: XCTestCase {
         XCTAssertNil(SystemMonitor.parseAppleHealth(Data(#"{"SPPowerDataType":[]}"#.utf8)))
         XCTAssertNil(SystemMonitor.parseAppleHealth(Data("nope".utf8)))
     }
+
+    func testFansButtonCyclesTheBuiltInModes() {
+        XCTAssertEqual(["Automatic", "Quiet", "Balanced", "Max cooling"].map { FanProfile.next(after: $0).name },
+                       ["Quiet", "Balanced", "Max cooling", "Automatic"])
+        XCTAssertEqual(FanProfile.next(after: nil).name, "Automatic")        // a custom rule: back to Automatic
+        XCTAssertEqual(FanProfile.next(after: "My preset").name, "Automatic")
+        XCTAssertEqual(FanProfile.builtIn.map(\.short), ["Auto", "Quiet", "Balanced", "Max"])
+    }
 }

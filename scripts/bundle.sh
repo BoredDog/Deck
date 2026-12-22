@@ -27,6 +27,11 @@ cp Vendor/helper/com.nav.deck.helper.plist "$APP/Contents/Library/LaunchDaemons/
 ditto Vendor/mediaremote-adapter/build/MediaRemoteAdapter.framework "$APP/Contents/Frameworks/MediaRemoteAdapter.framework"
 cp Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl "$APP/Contents/Resources/"
 
+# Fonts shared with the phone app (Doto, Space Grotesk, JetBrains Mono; SIL OFL 1.1, licence beside them).
+# Found through ATSApplicationFontsPath, not Bundle.module (which breaks a signed app).
+mkdir -p "$APP/Contents/Resources/Fonts"
+cp android/app/src/main/res/font/*.ttf android/app/src/main/assets/LICENSE-fonts.txt "$APP/Contents/Resources/Fonts/"
+
 # App icon: lime D on black, teal dot (the default theme; the running app follows the chosen theme).
 ICONSET=$(mktemp -d)/Deck.iconset
 mkdir -p "$ICONSET"
@@ -55,6 +60,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>ATSApplicationFontsPath</key><string>Fonts</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>Deck shows your events and adds the ones you type in. Nothing leaves your Mac.</string>
   <key>NSRemindersFullAccessUsageDescription</key><string>Deck shows your tasks and lets you check them off. Nothing leaves your Mac.</string>
   <key>NSAppleEventsUsageDescription</key><string>Deck controls Spotify and Music for you, exports Pages, Numbers and Keynote files you ask it to convert, and blocks distracting websites while you focus.</string>

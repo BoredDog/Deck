@@ -307,38 +307,61 @@ private struct BackupZone: View {
     }
 }
 
-/// The menu bar panel's phone row: battery, two quick actions and the latest text; a Link a phone button until one is linked.
-struct PhoneRow: View {
+/// The panels' phone tile: name, how it's connected, battery, and the call or text that came in last; a way to link one until then.
+/// `actions` adds Ring and Send clipboard (the quick panel has those as buttons).
+struct PhonePanelTile: View {
+    var actions = false
     @ObservedObject private var client = MailboxClient.shared
     @ObservedObject private var companion = Companion.shared
+    @ObservedObject private var direct = DirectServer.shared
+    @ObservedObject private var calls = Calls.shared
 
     var body: some View {
-        if client.linked {
-            Tile {
-                HStack(spacing: 8) {
-                    Image(systemName: "iphone").foregroundStyle(C.text2)
-                    Text(companion.phone.map { "\($0.battery)%" } ?? "Phone").font(F.mono(12)).lineLimit(1)
-                    if companion.phone?.charging == true { Image(systemName: "bolt.fill").font(.system(size: 10)).foregroundStyle(C.text2).accessibilityLabel("Charging") }
+        Tile {
+            if client.linked {
+                HStack {
+                    CapsLabel(text: companion.phone?.name ?? "Phone")
+                    Spacer(minLength: 8)
+                    TimelineView(.everyMinute) { ctx in CapsLabel(text: link(now: ctx.date), color: C.muted) }
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(companion.phone.map { "\($0.battery)%" } ?? "–").font(F.dot(34)).monospacedDigit()
+                    if companion.phone?.charging == true {
+                        Image(systemName: "bolt.fill").font(.system(size: 11)).foregroundStyle(C.lime).accessibilityLabel("Charging")
+                    }
+                    if companion.phone?.quiet == true {
+                        Image(systemName: "moon.fill").font(.system(size: 11)).foregroundStyle(C.text2).accessibilityLabel("Do Not Disturb on")
+                    }
                     Spacer(minLength: 0)
-                    Button("Ring") { Task { await companion.ring() } }.buttonStyle(.pill).help("Ring your phone")
-                    Button("Send clipboard") { Task { await companion.sendClipboard() } }.buttonStyle(.pill)
-                        .help("Put the text you copied on your phone's clipboard")
+                    if actions {
+                        Button("Ring") { Task { await companion.ring() } }.buttonStyle(.pill).help("Ring your phone")
+                        Button("Clipboard") { Task { await companion.sendClipboard() } }.buttonStyle(.pill)
+                            .help("Put the text you copied on your phone's clipboard")
+                    }
                 }
-                if let (chat, m) = Companion.latestText(companion.chats) {
-                    Text("\(chat.title): \(m.body)").font(F.label).foregroundStyle(C.text2).lineLimit(1)
+                if let line = latest {
+                    Text(line).font(F.text(12)).foregroundStyle(C.text2).lineLimit(1)
                 }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        } else {
-            Tile {
+            } else {
                 HStack(spacing: 8) {
-                    Image(systemName: "iphone").foregroundStyle(C.text2)
-                    Text("No phone linked").font(F.label).foregroundStyle(C.text2)
+                    CapsLabel(text: "No phone linked")
                     Spacer(minLength: 0)
                     Button("Link a phone") { MainWindow.show(.phone) }.buttonStyle(.pill)
                 }
             }
-            .fixedSize(horizontal: false, vertical: true)
         }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Direct over the same Wi-Fi, through the home server, or not heard from for a while.
+    private func link(now: Date) -> String {
+        if direct.connected { return "Direct" }
+        guard let seen = client.lastSync else { return "Waiting" }
+        return now.timeIntervalSince(seen) < 600 ? "Via server" : "Seen " + Moodle.ago(seen, now: now)
+    }
+
+    private var latest: String? {
+        if let c = calls.call { return "Call · " + (c.name ?? c.number ?? "Unknown") }
+        return Companion.latestText(companion.chats).map { "\($0.0.title): \($0.1.body)" }
     }
 }

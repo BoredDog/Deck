@@ -73,6 +73,8 @@ object Phone {
             .put("battery", b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)).put("charging", b.isCharging)
             // Texts reach the Mac as notifications (notify.text), so it stops alerting from sms.threads.
             .put("textAlerts", textsOn(c) && notifyAccess(c))
+            .put("quiet", c.getSystemService(NotificationManager::class.java).currentInterruptionFilter.let { it != NotificationManager.INTERRUPTION_FILTER_ALL && it != NotificationManager.INTERRUPTION_FILTER_UNKNOWN })
+            .put("quietAccess", Quiet.access(c))
     }
 
     // MARK: notifications
@@ -214,6 +216,8 @@ object Phone {
             "share" -> share(c, m, mac)
             "locate" -> if (!Relay.stale(m.optLong("at"), System.currentTimeMillis())) Find.locate(c)
             "ring" -> if (!Relay.stale(m.optLong("at"), System.currentTimeMillis())) Ring.start(c)
+            // Then a hello, so the Mac's Quiet button shows what really happened.
+            "quiet" -> if (!Relay.stale(m.optLong("at"), System.currentTimeMillis())) { Quiet.remote(c, m.optBoolean("on")); LinkSync.kick(c, 500) }
             // Dismissed on the Mac (a banner closed, or its list cleared): clear it here too.
             "notify.dismiss" -> NotifyListener.dismiss((m.optJSONArray("keys")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList()) + m.optString("key"))
             "notify.reply" -> replyText(c, m)
