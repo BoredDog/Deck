@@ -30,7 +30,6 @@ import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.ContactsContract
 import android.provider.MediaStore
-import android.provider.OpenableColumns
 import android.provider.Settings
 import android.provider.Telephony
 import android.service.notification.NotificationListenerService
@@ -221,6 +220,7 @@ object Phone {
             "call.answer", "call.decline" -> if (!Relay.callStale(m.optLong("at"), System.currentTimeMillis())) {
                 NotifyListener.callAction(m.optString("key"), m.optString("type") == "call.answer")
             }
+            "drop.offer", "share.file" -> Drop.handle(c, m)
         }
     }
 
@@ -296,25 +296,13 @@ object Phone {
         return "Clipboard sent to ${macName(c)}"
     }
 
-    /** From the share sheet. Blocking (reads the file). Returns what to tell the user. */
-    fun share(c: Context, i: Intent): String {
+    /** From the share sheet. Blocking (keeps or copies the file). `relayOk`: the user agreed to send a big file through the server. Returns what to tell the user. */
+    fun share(c: Context, i: Intent, relayOk: Boolean = false): String {
         if (LinkSync.link(c) == null) return "Link your Mac in Deck first"
         val stream = i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         val text = i.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()
         when {
-            stream != null -> {
-                val cr = c.contentResolver
-                var name = "file"
-                var size = -1L
-                cr.query(stream, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
-                    if (it.moveToFirst()) { name = it.getString(0) ?: name; if (!it.isNull(1)) size = it.getLong(1) }
-                }
-                if (Relay.tooBig(size)) return Relay.TOO_BIG
-                val bytes = cr.openInputStream(stream)?.use { it.readNBytes(Relay.MAX_FILE + 1) } ?: return "Couldn't read that"
-                if (Relay.tooBig(bytes.size.toLong())) return Relay.TOO_BIG
-                val mime = cr.getType(stream) ?: i.type ?: "application/octet-stream"
-                LinkSync.post(c, "share", "kind" to "file", "name" to name, "mime" to mime, "data" to Base64.getEncoder().encodeToString(bytes))
-            }
+            stream != null -> return Drop.share(c, stream, relayOk)
             !text.isNullOrEmpty() -> LinkSync.post(c, "share", "kind" to Relay.kind(text), "text" to text)
             else -> return "Nothing to send"
         }
@@ -465,15 +453,30 @@ class NotifyListener : NotificationListenerService() {
     }
 }
 
-/** "Send to Mac" in the share sheet: queues it, says so briefly, and is gone. */
+/** "Send to Mac" in the share sheet: queues it, says so briefly, and is gone. A file over 50 MB that would go through the home server is asked about first. */
 class ShareActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         val i = intent
         thread {
-            val said = runCatching { Phone.share(this, i) }.getOrDefault("Couldn't read that")
-            runOnUiThread { Toast.makeText(applicationContext, said, Toast.LENGTH_SHORT).show(); finish() }
+            val big = runCatching { Drop.askFirst(this, i) }.getOrNull()
+            runOnUiThread {
+                if (big == null) send(i, false)
+                else android.app.AlertDialog.Builder(this, if (resources.configuration.isNightModeActive) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                    .setTitle("Send $big through your home server?")
+                    .setMessage("Your Mac isn't on this Wi-Fi. It goes encrypted.")
+                    .setPositiveButton("Send") { _, _ -> send(i, true) }
+                    .setNegativeButton("Cancel") { _, _ -> finish() }
+                    .setOnCancelListener { finish() }
+                    .show()
+            }
         }
+    }
+
+    // Finishes only after keeping the file: a shared file's read access ends with this screen.
+    private fun send(i: Intent, relayOk: Boolean) = thread {
+        val said = runCatching { Phone.share(this, i, relayOk) }.getOrDefault("Couldn't read that")
+        runOnUiThread { Toast.makeText(applicationContext, said, Toast.LENGTH_SHORT).show(); finish() }
     }
 }
 

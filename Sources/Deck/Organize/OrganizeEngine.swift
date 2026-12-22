@@ -56,6 +56,13 @@ enum Organizer {
         }
     }
 
+    /// The course folder a file belongs in: its name is checked first, then its text. Nil when no course matches.
+    static func courseFolder(name: String, text: String, courses: [String]) -> String? {
+        let matchers = courses.map(CourseMatcher.init)
+        let stem = (name as NSString).deletingPathExtension
+        return (matchers.first { $0.matches(stem) } ?? matchers.first { !text.isEmpty && $0.matches(text) })?.folder
+    }
+
     // MARK: grouping
 
     static let typeFolders = ["Images", "Screenshots", "Videos", "Audio", "Documents", "PDFs", "Slides", "Spreadsheets",

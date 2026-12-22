@@ -46,7 +46,7 @@ Companion messages (stages 2 and 3). Every one is a normal sealed message in the
 | `notify.remove` | phone → mac | `key` | removes that delivered macOS notification and list entry |
 | `sms.threads` | phone → mac | `threads`: up to 30 most recent `{ "id", "address", "name" (contact name or null), "messages": [ {"id","at","body","out":bool} ] }`, newest 30 messages each, oldest first. Posted with slot `sms`. | Replaces the Mac's copy; an empty `threads` list clears it (no baseline), so turning Texts back on doesn't show old texts as new. Phone page → Messages shows the conversations. A new incoming message (not `out`, newer than what the Mac had) also gets a macOS notification with a Reply field (Reply uses `sms.send`), but only while the phone's `textAlerts` isn't true: otherwise `notify.text` alerts for it, so a text never alerts twice. |
 | `sms.send` | mac → phone | `to` (address), `body`, `id` | The phone sends it with `SmsManager` (multipart if long), then posts a fresh `sms.threads`. On failure it posts `notify.post` with app `com.nav.deck`, title "Text not sent". |
-| `share` | both | `kind`: `text` / `url` / `file`; `text` (for text/url); `name`, `mime`, `data` (base64) for files, raw file at most 6,000,000 bytes | Mac: url → Inbox note line + notification that opens it; text → clipboard + notification; file → written to a hidden temporary name in ~/Downloads, quarantined, then moved to its unique final name (same name rules as backups) + notification that reveals it. Phone: url → notification that opens it; text → clipboard + notification; file → Downloads via MediaStore + notification that opens it. |
+| `share` | both | `kind`: `text` / `url` / `file`; `text` (for text/url); `name`, `mime`, `data` (base64) for files, raw file at most 6,000,000 bytes. Files now go by Deck Drop (below); `kind: file` is still accepted from older versions | Mac: url → Inbox note line + notification that opens it; text → clipboard + notification; file → written to a hidden temporary name in ~/Downloads, quarantined, then moved to its unique final name (same name rules as backups) + notification that reveals it. Phone: url → notification that opens it; text → clipboard + notification; file → Downloads via MediaStore + notification that opens it. |
 | `clipboard` | both | `text` | Sets the clipboard there and shows a quiet notification "Clipboard from …". |
 | `media` (in snapshot) | mac → phone | snapshot field `media`: `{"title","artist","app","playing":bool,"volume":0–100}` or null | The phone's More › Your Mac shows a Now playing card. Null unless Deck's Now playing reader is already running on the Mac (the Music tile or Home has been shown): linking alone doesn't start it. |
 | `media.*` ops | phone → mac | ops `media.toggle`, `media.next`, `media.previous`, `media.volume` (`value` 0–100) | `NowPlaying` toggle/next/previous; system output volume. A fresh snapshot follows (the 1 s debounce). |
@@ -62,7 +62,11 @@ Companion messages (stages 2 and 3). Every one is a normal sealed message in the
 | `call.end` | phone → mac | `key`. Slot `call`, so it replaces a `call.ring` still waiting. | Sent when that notification stops ringing (answered, declined, missed) or is removed. The Mac drops the forwarded call. |
 | `call.answer`, `call.decline` | mac → phone | `key` (from `call.ring`) | The phone fires that notification's own Answer or Decline (CallStyle's answer/decline intents, else the action titled Answer/Accept or Decline/Reject/Dismiss/Hang up, else the second and first of two actions). Ignored when over 45 s old or the call stopped ringing. The voice stays on the phone. |
 
-Size: the server takes 8 MiB per message, so the raw file limit is 6,000,000 bytes (base64 + encryption overhead). Bigger files get a plain "Too big to send (max 6 MB)" message on the sending side.
+| `drop.offer` | mac → phone | `offer` (a lowercase UUID), `name`, `size` (bytes) | Deck Drop: the Mac has a file for the phone. See "Deck Drop". Ignored when over 5 min old. |
+| `drop.relay` | phone → mac | `offer` | The phone couldn't fetch that offer over the direct link: the Mac sends it through the server instead. |
+| `share.file` | both | `transferId` (32 hex), `name`, `size` (the file's own bytes), `kind` (optional: `scan`) | A Deck Drop file waits in the server's transfers area. The receiver fetches it, opens it, saves it, then deletes it there. |
+
+Size: the server takes 8 MiB per message, which is why files don't travel inside messages: Deck Drop moves them, any size.
 
 ## Calls
 
@@ -109,6 +113,17 @@ Every request carries `Authorization: Bearer <T>`. Wrong or missing → **401** 
 | `POST /v1/box/<box>/<to>` | Body: the raw blob, `application/octet-stream`, at most 8 MiB (else **413**). Optional header `X-Deck-Slot: [a-z]{1,16}`: any message already queued in `<to>` with the same slot is deleted first, so only the newest snapshot waits. Returns `200 {"id":<n>}`; ids rise within a queue. |
 | `GET /v1/box/<box>/<to>?after=<n>&wait=<s>` | Messages with id > n, oldest first, as `200 {"messages":[{"id":n,"body":"<base64 blob>"}]}`. If none, waits up to `wait` seconds (0–50, default 0) for one, then returns the empty list. At most 12 MiB per response; one oversized message is still returned alone. |
 | `DELETE /v1/box/<box>/<to>?upto=<n>` | Deletes messages with id ≤ n. `204`. |
+
+Deck Drop's relay (`transfers`, see "Deck Drop"). Only ciphertext is stored, in `/data/transfers` (the `DECK_TRANSFERS` env var moves it); ids are made by the server (`secrets.token_hex(16)`), and a path is built only from an id that matches `[0-9a-f]{32}` and is in its table.
+
+| Request | Does |
+|---|---|
+| `POST /v1/transfer?size=<n>` | Makes a transfer for `n` bytes (1 byte–16 GiB, else **400**/**413**). `200 {"id":"<32 hex>"}`. **507** when 64 transfers already wait, or when the free space minus what every waiting transfer still needs minus `n` would drop under 10 GiB. |
+| `PUT /v1/transfer/<id>?offset=<o>` | Body: the next bytes, 1 byte–8 MiB. `o` must equal the bytes already there, else **409** `{"size":<have>}`. Past `n` → **400**. **507** when the disk would drop under 10 GiB free. A body cut off mid-way is undone (the file is cut back), so the server always ends on a whole request. `200 {"size":<have>}`. One upload per transfer at a time (another gets **409**). |
+| `GET /v1/transfer/<id>?offset=<o>` | Only once all `n` bytes are in, else **409** `{"size":<have>}`. `200` with the bytes from `o`, at most 64 MiB per request (ask again from where it ended). `o` past `n` → **400**. |
+| `DELETE /v1/transfer/<id>` | Deletes it. `204`. |
+
+An unknown or expired id → **404**. A transfer is deleted 24 h after it was made (the receiver normally deletes it at once); the hourly cleanup removes expired ones and any file in the folder without a transfer. Logs show `/v1/transfer/<id>`, never the id.
 
 Limits: at most 1000 messages and 512 MiB per queue, 1 GiB across all queues, and at most 16 boxes (a POST over a limit gets **507**). Messages are deleted 14 days after they arrive. Other methods get **405**. The server never logs bodies or box ids.
 
@@ -195,7 +210,7 @@ key `K` = bytes 0…31 (base64url `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8`)
 
 ## Direct link (same Wi-Fi)
 
-The phone's **Remote** (More › Remote) needs a quick link for the trackpad and keyboard, so it doesn't use the mailbox for those. While a phone is linked, the Mac listens on a TCP port the system picks and advertises it on Bonjour as `_deckdrop._tcp`. While the Remote screen is open, the phone looks for it with NsdManager and connects over Wi-Fi, with Nagle off on both ends. The same link is meant to carry Deck Drop files later.
+The phone's **Remote** (More › Remote) needs a quick link for the trackpad and keyboard, so it doesn't use the mailbox for those. While a phone is linked, the Mac listens on a TCP port the system picks and advertises it on Bonjour as `_deckdrop._tcp`. While the Remote screen is open, the phone looks for it with NsdManager and connects over Wi-Fi, with Nagle off on both ends. Deck Drop files use the same listener on a connection of their own (see "Deck Drop").
 
 Keys, all from the link key `K`:
 - `dk` = `HMAC-SHA256(K, "deck/direct/v1")`. It is used only here.
@@ -207,7 +222,7 @@ Frames: a 4-byte big-endian length, then the payload. A payload is at most 1 MiB
 1. The Mac accepts and sends one plain frame: `c`, 32 random bytes.
 2. Every frame after that is sealed: `nonce (12 random bytes) || AES-256-GCM_s(seq || JSON) || tag (16)`. `seq` is 8 bytes big-endian and starts at 0 in each direction. The AAD is `deck/direct/v1/p2m` (phone to Mac) or `deck/direct/v1/m2p`, so a frame can't be sent back to its sender.
 3. The phone's first sealed frame (seq 0) must be `{"type":"hello"}`. Opening it proves the phone holds `K` and saw this connection's `c`. The Mac answers `{"type":"ok","mac":"<name>"}` and then a `state`. The phone sends nothing else until `ok` opens, so a stranger advertising the same name gets nothing it can read.
-4. The receiver needs exactly the next `seq`. The Mac closes the connection when a frame doesn't open, repeats or skips a seq, is too big, is anything but `hello` first, or when no hello arrives within 5 s. A frame recorded on one connection doesn't open on another, because `c` and so `s` differ. Only one phone is connected at a time: a newer hello closes the older connection. At most 8 connections can be open at once.
+4. The receiver needs exactly the next `seq`. The Mac closes the connection when a frame doesn't open, repeats or skips a seq, is too big, is anything but `hello` first, or when no hello arrives within 5 s. A frame recorded on one connection doesn't open on another, because `c` and so `s` differ. Only one remote connection at a time: a newer plain hello closes the older one (Deck Drop's `role: drop` connections are left alone). At most 8 connections can be open at once.
 
 Messages, phone → Mac (JSON, after the hello):
 
@@ -250,6 +265,48 @@ Off by default. Mac: Settings › Phone › "Lock when my phone leaves", with a 
 Test vectors (`K` = bytes 0…31):
 - `nk` = `cb390ed310f0dc465ae175f7b4fbaaf9eef38cc17ec51098abebf608931bc9ab`
 - code for `w` = 2944000: `202facd78d3743c0`; for 2944001: `05c1c204e6a2d080`
+
+## Deck Drop
+
+Files between the Mac and the phone, any size, both ways.
+
+**Which way a file goes.** On the same Wi-Fi it goes over the direct link; otherwise the sender seals it and the home server relays it.
+- **Phone → Mac:** the phone looks for its Mac on Bonjour (4 s). Found: it pushes the file over a direct-link connection. Not found, or the connection breaks: it relays it and posts `share.file`.
+- **Mac → phone:** the phone has no listener of its own, so the Mac posts `drop.offer` and the phone fetches the file over the direct link (looking for 6 s). If the phone can't, it posts `drop.relay`, and the Mac relays it and posts `share.file`. If no fetch starts within 20 s (the phone is off, asleep or away), the Mac relays it anyway; a late fetch then gets `gone`.
+- **Asking first:** before a relay send over 50 MB the sender asks once: "Send 1.2 GB through your home server?" The Mac asks with a dialog when it is about to relay. The phone's share sheet asks before it queues the file, when the file is over 50 MB and the Mac isn't found on this Wi-Fi in 3 s. A file over 50 MB that wasn't asked about (a scan, or a direct send that broke) is not relayed: it stops with "Your Mac isn't on this Wi-Fi."
+
+**On the direct link.** A file uses its own TCP connection to the same Bonjour service, with the same challenge, keys and sealed frames as the remote. Its first frame is `{"type":"hello","role":"drop"}`. The Mac answers `ok` and nothing else (no `state`), and a drop connection never replaces the remote's connection (or another drop one). A file on its own connection has its own TCP buffers, so trackpad and keyboard frames never wait behind file data.
+
+| frame | from | fields | does |
+|---|---|---|---|
+| `file` | sender | `name`, `size`, `kind` (optional: `scan`) | Starts a file. The Mac checks the size (0 to 1 TiB) and its free space first, and answers `cancel` when it won't take it. |
+| `chunk` | sender | `data`: base64 of the next bytes, 1 byte to 256 KiB | Appended in order (the frame sequence numbers keep the order). The receiver closes the connection when a chunk is bigger than 256 KiB or would pass `size`. |
+| `got` | receiver | none | All `size` bytes are in. Only now does the sender count it as sent. |
+| `get` | phone | `offer` | The phone fetches a `drop.offer`. The Mac answers `file` and the chunks, or `gone` when that offer is already going through the server or doesn't exist. |
+| `gone` | Mac | none | See `get`. |
+| `cancel` | either | none | Stop. The receiver deletes what it has. A Mac that gets `cancel` for an offer forgets it. |
+
+The sender sends the next chunk only once the last one has left, so a big file is never read into memory. When the connection drops before `got`, the receiver deletes the partial file (the Mac's sits under a hidden name until then, the phone's is a pending MediaStore item), and the sender relays it instead if it may (see Asking first).
+
+**On the relay.** The file is sealed end to end on the sender, unlike backups: the server only ever holds ciphertext, and the file's name and size travel only inside the sealed `share.file` message.
+- `drop key` = `HMAC-SHA256(K, "deck/drop/v1")`, used only for this.
+- The file is cut into 4 MiB pieces (the last may be shorter; an empty file is one empty piece). Piece `i` is sealed as `nonce (12 random bytes) || AES-256-GCM(piece) || tag (16)` with AAD `deck/drop/v1/<transferId>/<i>` (i in decimal), so pieces can't be reordered or moved to another transfer. The sealed file is the pieces back to back: `size + 28 × pieces` bytes, and piece `i` starts at `i × (4 MiB + 28)`.
+- Sender: `POST /v1/transfer?size=<sealed size>` → `{"id"}`, then one `PUT` per sealed piece. A retry after a break first asks where the server is (`GET …?offset=<sealed size>`: 409 gives the size; whole pieces only, see below). Then it posts `share.file`.
+- Receiver: `GET …?offset=<start of the next piece>` until every piece is in (a reply carries at most 64 MiB), opening each piece; it checks that the pieces add up to `size`. Then `DELETE`. A piece that doesn't open stops it with "It didn't arrive whole".
+- The Mac retries a lost request up to 5 times; the phone's job is retried by WorkManager (5 attempts, with backoff).
+
+**Where files land.**
+- Mac: under a hidden name in ~/Downloads, quarantined like a browser download, then renamed to the sent name cleaned like backup names (no `/ \ :`, no leading dots), with ` 2`, ` 3`… before the extension when the name is taken. The Island shows "<name> from phone" with **Show** (reveal in Finder), and a macOS notification does the same.
+- Scans (`kind: scan`, from the phone's scanner): Settings → Phone → **Scans go to** picks a folder (none = Downloads). The Mac reads the PDF's text (first 3 pages, PDFKit) and runs the Organizer's course matching on the file name, then the text; a match goes into that course's subfolder (made if missing), no match into the folder itself.
+- Phone: Downloads through MediaStore (Android picks a free name), then a notification that opens the file.
+
+**Progress.** Mac: an Island live activity "To phone" / "From phone" with the file name, percent and a progress line; then an alert "Sent to phone" or why it failed. Phone: each transfer is a WorkManager job (dataSync foreground) with a progress notification and **Cancel**; Cancel tells the Mac (`cancel`) on the direct link and deletes the transfer on the server.
+
+Entry points: Mac — drop files on the Island pill, the Phone page's drop zone, the Finder Service "Send to Phone". Phone — Share → **Send to Mac**, and **Send to Mac** on a scan.
+
+Test vector (`K` = bytes 0…31, transfer `0123456789abcdef0123456789abcdef`, piece 1 = UTF-8 `Deck Drop`, nonce = twelve `0x07` bytes):
+- `drop key` = `72946d21a35abc9c867c0ee4e90a527bd8f14cdb6f5f193e531ba16cdf95bc28`
+- sealed piece (base64): `BwcHBwcHBwcHBwcHSVbcCeK5CwbTZFEZZax6giSS3wmgpwX9HA==`
 
 ## Backups to the home server
 

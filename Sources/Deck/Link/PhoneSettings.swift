@@ -45,6 +45,7 @@ struct PhoneSettings: View {
                 if let problem = client.problem { Text(problem).font(F.label).foregroundStyle(C.warn) }
                 RemoteStatus()
                 NearLock()
+                ScanFolder()
             } else {
                 Text("Use Deck on your phone with your Mac's tasks, notes, focus and deadlines. Everything is encrypted on your devices; the server only sees scrambled bytes.")
                     .font(F.body).foregroundStyle(C.text2).fixedSize(horizontal: false, vertical: true)
@@ -117,6 +118,30 @@ struct LinkCode: View {
         pb.declareTypes([.string, NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")], owner: nil)
         pb.setString(text, forType: .string)
         pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    }
+}
+
+/// Where scans sent from the phone land: this folder's course subfolder when the scan names a course, else the folder.
+struct ScanFolder: View {
+    @AppStorage(Drop.scanFolderKey) private var path = ""
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("Scans go to").font(F.label).foregroundStyle(C.text2)
+            Text(path.isEmpty ? "Downloads" : (path as NSString).lastPathComponent).font(F.label).lineLimit(1).truncationMode(.middle)
+                .help(path)
+            Spacer()
+            if !path.isEmpty { Button("Use Downloads") { path = "" }.buttonStyle(.pill) }
+            Button("Choose…", action: choose).buttonStyle(.pill)
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        (panel.canChooseDirectories, panel.canChooseFiles, panel.canCreateDirectories) = (true, false, true)
+        panel.prompt = "Choose"
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url { path = url.path }
     }
 }
 

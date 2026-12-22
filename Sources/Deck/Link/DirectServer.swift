@@ -4,6 +4,7 @@ import Network
 /// The Mac's end of the direct link (docs/sync.md "Direct link"): advertised on Bonjour while a phone is linked.
 /// Anyone on the Wi-Fi can connect, so each connection gets a fresh challenge, must open with a sealed hello within
 /// 5 s, and is dropped on the first frame that doesn't open, repeats or skips a sequence number, or is too big.
+/// Deck Drop files use their own connection (hello with `role: drop`), so a big file never delays the remote's input.
 @MainActor final class DirectServer: ObservableObject {
     static let shared = DirectServer()
     /// True while the phone is connected directly (the Remote screen is open on the same Wi-Fi).
@@ -13,6 +14,8 @@ import Network
     private final class Conn: @unchecked Sendable {
         let nw: NWConnection
         var session: DirectSession
+        /// Set for a Deck Drop file connection; nil for the remote.
+        var peer: DropPeer?
         init(_ nw: NWConnection, key: Data) { self.nw = nw; session = DirectSession(linkKey: key) }
     }
 
@@ -89,7 +92,8 @@ import Network
     private func drop(_ c: Conn) {
         c.nw.cancel()
         guard conns.removeValue(forKey: ObjectIdentifier(c)) != nil else { return }
-        connected = conns.values.contains { $0.session.authed }
+        if let p = c.peer { Drop.shared.lost(p) }
+        connected = conns.values.contains { $0.session.authed && $0.peer == nil }
     }
 
     private func read(_ c: Conn) {
@@ -109,8 +113,9 @@ import Network
         }
     }
 
-    private func send(_ obj: [String: Any], to c: Conn) {
-        c.nw.send(content: c.session.send(obj), completion: .contentProcessed { _ in })
+    /// `done` runs once the frame has left, so a file goes one chunk at a time.
+    private func send(_ obj: [String: Any], to c: Conn, done: (@MainActor () -> Void)? = nil) {
+        c.nw.send(content: c.session.send(obj), completion: .contentProcessed { _ in MainActor.assumeIsolated { done?() } })
     }
 
     /// A message for the phone (e.g. `call.answer`) straight over this link; false when the phone isn't connected, so it goes through the mailbox.
@@ -122,10 +127,18 @@ import Network
 
     private func handle(_ m: [String: Any], from c: Conn) {
         func num(_ k: String) -> Double { min(max((m[k] as? NSNumber)?.doubleValue ?? 0, -2000), 2000) }
+        if let p = c.peer {
+            if !Drop.shared.direct(m, from: p) { drop(c) }
+            return
+        }
         switch m["type"] as? String {
+        case "hello" where m["role"] as? String == "drop":
+            // A file connection: next to the remote's, never replacing it, and no `state` frames.
+            c.peer = DropPeer { [weak self, weak c] obj, done in if let self, let c { self.send(obj, to: c, done: done) } }
+            send(["type": "ok", "mac": Link.macName], to: c)
         case "hello":
-            // One phone at a time: a new connection replaces an older one.
-            for other in conns.values where other !== c { drop(other) }
+            // One phone at a time: a new remote connection replaces an older one.
+            for other in conns.values where other !== c && other.peer == nil { drop(other) }
             connected = true
             send(["type": "ok", "mac": Link.macName], to: c)
             send(state(), to: c)
@@ -159,7 +172,7 @@ import Network
         stateDue = Task {
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled else { return }
-            for c in conns.values where c.session.authed { send(state(), to: c) }
+            for c in conns.values where c.session.authed && c.peer == nil { send(state(), to: c) }
         }
     }
 

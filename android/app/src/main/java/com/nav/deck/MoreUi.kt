@@ -499,7 +499,7 @@ private fun FindSection(resumes: Int, push: (String) -> Unit) {
     val askBg = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { bg = it }
     Section("Find my phone", "Your Mac can ask where this phone is. Deck answers only your Mac, encrypted, and nothing is kept.") {
         ListRow("Location", value = if (fine) "Allowed" else "Not allowed", valueColor = if (fine) C.live else C.warn)
-        if (!fine) ActionRow("Allow location") { askFine.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) // Android 12+ ignores a fine-only ask }
+        if (!fine) ActionRow("Allow location") { askFine.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) } // Android 12+ ignores a fine-only ask
         else {
             ListRow("In the background", value = if (bg) "Allowed" else "Not allowed", valueColor = if (bg) C.live else C.warn)
             if (!bg) ActionRow("Allow all the time") { askBg.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) }

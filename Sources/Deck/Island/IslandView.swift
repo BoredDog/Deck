@@ -6,6 +6,7 @@ import EventKit
 /// shape grows around them; other cards blur in.
 struct IslandView: View {
     @ObservedObject var island: Island
+    @State private var dropping = false
 
     var body: some View {
         let size = IslandGeometry.size(activity: island.activity, alert: island.alert, expanded: island.expanded, inline: island.inline, card: island.card)
@@ -17,10 +18,17 @@ struct IslandView: View {
                 content
                     .frame(width: size.width, height: size.height, alignment: .top)
                     .background(Color.black, in: shape)
-                    .overlay(shape.strokeBorder(Color(hex: 0x222222), lineWidth: 1))
+                    .overlay(shape.strokeBorder(dropping ? C.text2 : Color(hex: 0x222222), lineWidth: 1))
                     .clipShape(shape)
                     .contentShape(shape)
                     .onTapGesture { island.expand() }
+                    // Files dropped on the pill go to the phone (Deck Drop).
+                    .dropDestination(for: URL.self) { urls, _ in
+                        let files = urls.filter(\.isFileURL)
+                        guard !files.isEmpty, MailboxClient.shared.linked else { return false }
+                        Drop.shared.send(files)
+                        return true
+                    } isTargeted: { dropping = $0 && MailboxClient.shared.linked }
             }
         }
         .contentShape(Rectangle())
@@ -289,6 +297,10 @@ private struct AlertMorph: View {
                     }
                 }
                 .frame(height: 26).padding(.top, 8).transition(.late)
+            }
+            if expanded, let url = alert.reveal {
+                Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([url]); island.collapse() }.buttonStyle(.pill)
+                    .frame(height: 26).padding(.top, 8).transition(.late)
             }
         }
         .padding(.horizontal, expanded ? IslandGeometry.cardPad : IslandGeometry.edge)
