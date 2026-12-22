@@ -50,6 +50,7 @@ struct IslandAlert: Identifiable, Equatable {
     var address: String?   // a text's sender, for Reply
     var app: String?       // the phone app it came from, for the card's header
     var replyKey: String?  // a text from a phone notification: Reply goes through that notification (notify.reply)
+    var reveal: URL?       // a file that came in: Show reveals it in Finder
 
     /// Texts can be answered from the card.
     var canReply: Bool { kind == .text && (address != nil || replyKey != nil) }
@@ -371,7 +372,7 @@ enum IslandGeometry {
         let text = a.body.isEmpty ? 0 : ceil((a.body as NSString).boundingRect(
             with: CGSize(width: IslandGeometry.cardWidth - 2 * IslandGeometry.cardPad, height: .greatestFiniteMagnitude),
             options: .usesLineFragmentOrigin, attributes: [.font: small]).height)
-        card = IslandGeometry.cardHeight(bodyHeight: min(text, 4 * line), reply: a.canReply)
+        card = IslandGeometry.cardHeight(bodyHeight: min(text, 4 * line), reply: a.canReply || a.reveal != nil)
         let mid = screen.frame.midX
         var left = screen.frame.minX + screen.frame.width * 0.38, right = screen.frame.maxX
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, AXIsProcessTrusted(),

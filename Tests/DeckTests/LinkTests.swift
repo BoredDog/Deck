@@ -287,8 +287,6 @@ final class LinkTests: XCTestCase {
     }
 
     func testShareKindAndSize() {
-        XCTAssertFalse(Companion.tooBig(6_000_000))
-        XCTAssertTrue(Companion.tooBig(6_000_001))
         XCTAssertNotNil(Companion.webURL("  https://example.com/a?b=1 \n"))
         XCTAssertNotNil(Companion.webURL("HTTP://example.com"))
         XCTAssertNil(Companion.webURL("see https://example.com"), "text with a link in it is text")

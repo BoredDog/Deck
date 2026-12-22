@@ -267,7 +267,7 @@ private struct PhoneSend: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            DropZone(prompt: "Drop a file to send it to your phone (up to 6 MB)", allowFolders: false) { urls in
+            DropZone(prompt: "Drop a file to send it to your phone", allowFolders: false) { urls in
                 Task { for u in urls { await companion.sendFile(u) } }
             }
             Tile {

@@ -1,7 +1,6 @@
 import AppKit
 import CoreLocation
 import AudioToolbox
-import UniformTypeIdentifiers
 import UserNotifications
 
 /// The companion half of the phone link (docs/sync.md "Companion messages"): the phone's battery, notifications and texts
@@ -37,7 +36,6 @@ import UserNotifications
     /// The last send's outcome, shown on the Phone page.
     @Published var status: String?
 
-    nonisolated static let maxFile = 6_000_000   // 6 MiB would base64 to 8 MiB and overflow the server cap once sealed
     nonisolated static let smsCategory = "deck.sms"
     /// A phone notification: macOS tells Deck when you dismiss it, so the phone clears it too.
     nonisolated static let phoneCategory = "deck.phone"
@@ -160,6 +158,7 @@ import UserNotifications
             if let l = Self.liveActivity(f) { Island.shared.live(l) }
         case "live.end":
             if let k = f.key { Island.shared.endLive(key: "phone:" + k) }
+        case "share.file", "drop.relay": Drop.shared.mailbox(type, plain)
         default: break
         }
     }
@@ -214,16 +213,9 @@ import UserNotifications
 
     func ring() async { await send("ring", done: "Ringing \(phoneName). Stop it there.") }
 
-    /// Returns the line to show (also kept in `status`).
+    /// Any size, through Deck Drop. Returns the line to show (also kept in `status`).
     @discardableResult func sendFile(_ url: URL) async -> String {
-        let v = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
-        if v?.isDirectory == true { status = "Only files can be sent, not folders." }
-        else if Self.tooBig(v?.fileSize ?? 0) { status = "Too big to send (max 6 MB)" }
-        else if let data = try? Data(contentsOf: url) {
-            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            await send("share", ["kind": "file", "name": url.lastPathComponent, "mime": mime, "data": data.base64EncodedString()],
-                       done: "Sent \(url.lastPathComponent)")
-        } else { status = "Couldn't read \(url.lastPathComponent)." }
+        status = Drop.shared.send([url])
         return status ?? ""
     }
 
@@ -313,8 +305,6 @@ import UserNotifications
         let newest = old.flatMap(\.messages).filter { !$0.out }.map(\.at).max() ?? 0
         return new.flatMap { c in c.messages.filter { !$0.out && !seen.contains($0.id) && $0.at > newest }.map { (c, $0) } }
     }
-
-    nonisolated static func tooBig(_ bytes: Int) -> Bool { bytes > maxFile }
 
     /// True when the phone just dropped to 20 % or less and isn't charging.
     nonisolated static func lowBattery(old: Phone?, new: Phone) -> Bool {
