@@ -115,7 +115,7 @@ object Backup {
 
     private fun queueFile(c: Context) = File(c.filesDir, "backup-queue.json")
     // Not the cache: Android may clear that while a share still waits to go.
-    private fun store(c: Context) = File(c.filesDir, "backup-queue").apply { mkdirs() }
+    internal fun store(c: Context) = File(c.filesDir, "backup-queue").apply { mkdirs() }
 
     private class TooBig : Exception()
 
@@ -132,6 +132,11 @@ object Backup {
 
     private fun done(c: Context, item: JSONObject) = synchronized(queueLock) {
         saveQueue(c, queue(c).filter { it.getString("id") != item.getString("id") })
+        release(c, item)
+    }
+
+    /** Lets go of what `keep` held for a share: its copy, or its kept read permission. Deck Drop uses it too. */
+    internal fun release(c: Context, item: JSONObject) {
         item.optString("file").ifEmpty { null }?.let { File(store(c), it).delete() }
         // Android allows only so many kept permissions per app.
         item.optString("uri").ifEmpty { null }?.let { runCatching { c.contentResolver.releasePersistableUriPermission(Uri.parse(it), Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
@@ -180,7 +185,7 @@ object Backup {
     }
 
     /** Keeps read access to a shared file when the app that shared it allows that; otherwise copies it, as the access ends with this screen. */
-    private fun keep(c: Context, uri: Uri, day: LocalDate): JSONObject {
+    internal fun keep(c: Context, uri: Uri, day: LocalDate): JSONObject {
         val cr = c.contentResolver
         var name = uri.lastPathSegment ?: "file"
         var size = -1L
@@ -213,7 +218,7 @@ object Backup {
         return j.put("file", f.name).put("size", f.length())
     }
 
-    private fun open(c: Context, item: JSONObject): InputStream {
+    internal fun open(c: Context, item: JSONObject): InputStream {
         item.optString("uri").ifEmpty { null }?.let { return c.contentResolver.openInputStream(Uri.parse(it))!! }
         return File(store(c), item.getString("file")).inputStream()
     }

@@ -34,14 +34,12 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Base64
 import java.util.Locale
 import kotlin.math.roundToInt
 
 /** Scan names, folders and limits. No Android here, so it runs in JVM tests. */
 object ScanPlan {
     const val KEEP = 50
-    const val TOO_BIG = "Too big to send to the Mac — back it up to the home server instead"
     private val nameFmt = DateTimeFormatter.ofPattern("d MMM HH:mm", Locale.ENGLISH)
 
     /** "Scan 18 Dec 18:42". */
@@ -52,8 +50,6 @@ object ScanPlan {
 
     /** The folders to delete so only the newest `keep` stay. */
     fun prune(names: List<String>, keep: Int = KEEP) = order(names).drop(keep)
-
-    fun sendProblem(size: Long) = if (Relay.tooBig(size)) TOO_BIG else null
 
     /** `Scans/2026-12-18/Scan 18 Dec 18:42.pdf` on the home server. */
     fun backupPath(name: String, day: LocalDate, ext: String) = "Scans/$day/${BackupPlan.segment(name + ext)}"
@@ -256,13 +252,8 @@ object Scans {
         return "Saved to Downloads"
     }
 
-    /** Through the Mac connection's outbox, like the share sheet's Send to Mac. Blocking. */
-    fun sendToMac(c: Context, s: Scan): String {
-        ScanPlan.sendProblem(s.pdf.length())?.let { return it }
-        val data = Base64.getEncoder().encodeToString(s.pdf.readBytes())
-        LinkSync.post(c, "share", "kind" to "file", "name" to BackupPlan.segment("${s.name}.pdf"), "mime" to "application/pdf", "data" to data)
-        return "Sending to your Mac"
-    }
+    /** Deck Drop, as a scan: the Mac files it in its course folder. Blocking (copies the PDF). */
+    fun sendToMac(c: Context, s: Scan): String = Drop.sendFile(c, s.pdf, BackupPlan.segment("${s.name}.pdf"), "scan")
 
     /** Into the home server backup queue, under Scans/<day it was scanned>/. Blocking. */
     fun backUp(c: Context, s: Scan): String {

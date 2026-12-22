@@ -1,7 +1,6 @@
 package com.nav.deck
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -22,12 +21,6 @@ class ScanTests {
         assertEquals(listOf("3", "2", "1"), ScanPlan.prune(names))
         assertEquals(emptyList<String>(), ScanPlan.prune((1L..50L).map { "$it" }))
         assertEquals(emptyList<String>(), ScanPlan.prune(listOf(".new-1", "x")))
-    }
-
-    @Test fun sendToMacSizeCheck() {
-        assertNull(ScanPlan.sendProblem(6_000_000))
-        assertNull(ScanPlan.sendProblem(1))
-        assertEquals(ScanPlan.TOO_BIG, ScanPlan.sendProblem(6_000_001))
     }
 
     @Test fun backupPathAndText() {

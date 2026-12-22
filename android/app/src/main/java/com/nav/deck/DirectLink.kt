@@ -123,14 +123,14 @@ object DirectLink {
     }
 
     /** The first Wi-Fi network, so the connection doesn't go out over mobile data when Wi-Fi has no internet. */
-    private fun wifi(c: Context): Network? {
+    internal fun wifi(c: Context): Network? {
         val cm = c.getSystemService(ConnectivityManager::class.java)
         @Suppress("DEPRECATION")
         return cm.allNetworks.firstOrNull { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
     }
 
     /** Addresses and port of the Mac named `name` ("Deck 1a2b3c4d", or with " (2)" after it when Bonjour renamed it). */
-    private suspend fun find(c: Context, name: String): Pair<List<InetAddress>, Int> {
+    internal suspend fun find(c: Context, name: String): Pair<List<InetAddress>, Int> {
         val nsd = c.getSystemService(NsdManager::class.java)
         var discovery: NsdManager.DiscoveryListener? = null
         var info: NsdManager.ServiceInfoCallback? = null
@@ -165,15 +165,24 @@ object DirectLink {
         }
     }
 
-    /** The handshake, then the Mac's messages until the connection ends. Throws when it isn't this phone's Mac. */
-    private fun serve(s: Socket, key: ByteArray) {
+    /**
+     * Proves the link key on the Mac's challenge and returns once the Mac says ok. Throws when it isn't this phone's Mac.
+     * Deck Drop sends `{"type":"hello","role":"drop"}` for a file connection of its own.
+     */
+    internal fun handshake(s: Socket, key: ByteArray, hello: JSONObject = JSONObject().put("type", "hello")): Pair<DataInputStream, DirectSession> {
         s.soTimeout = 5000
         val input = DataInputStream(BufferedInputStream(s.getInputStream()))
         val challenge = read(input, 64)
         if (challenge.size != 32) throw IOException("no challenge")
         val session = DirectSession(key, challenge)
-        s.getOutputStream().apply { write(session.send(JSONObject().put("type", "hello"))); flush() }
+        s.getOutputStream().apply { write(session.send(hello)); flush() }
         if (session.receive(read(input, Direct.MAX_FRAME))?.optString("type") != "ok") throw IOException("not this phone's Mac")
+        return input to session
+    }
+
+    /** The handshake, then the Mac's messages until the connection ends. Throws when it isn't this phone's Mac. */
+    private fun serve(s: Socket, key: ByteArray) {
+        val (input, session) = handshake(s, key)
         s.soTimeout = 0
         conn = s to session
         ui { state = State.CONNECTED }
@@ -195,7 +204,7 @@ object DirectLink {
         }
     }
 
-    private fun read(input: DataInputStream, max: Int): ByteArray {
+    internal fun read(input: DataInputStream, max: Int): ByteArray {
         val n = input.readInt()
         if (n <= 0 || n > max) throw IOException("bad frame")
         return ByteArray(n).also(input::readFully)
