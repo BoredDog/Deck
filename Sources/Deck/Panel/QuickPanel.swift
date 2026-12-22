@@ -101,7 +101,6 @@ private final class SlidePanel: NSPanel {
 
 /// Control Center style: a header, a grid of quick buttons, then the tiles switched on in Settings.
 struct QuickPanelView: View {
-    @AppStorage("theme") private var themeID = Accent.all[0].id
     @AppStorage(PanelTile.quickPanelKey) private var tiles = PanelTile.defaults
 
     var body: some View {
@@ -143,7 +142,7 @@ struct QuickPanelView: View {
         .background(C.bg)
         .overlay(alignment: .leading) { Rectangle().fill(C.border).frame(width: 0.5) }
         .foregroundStyle(C.text)
-        .environment(\.accent, Accent.named(themeID)).tint(C.lime)
+        .environment(\.accent, Accent.named("Nothing")).tint(C.lime)   // the Nothing + lime pilot, whatever the app's theme
     }
 
     /// Same hand-off as Finder's right-click: the Files screen picks the files up.

@@ -36,6 +36,8 @@ struct Accent: Identifiable, Equatable {
         Accent(id: "Midnight", surface: Color(hex: 0x0a1022), border: Color(hex: 0x18213d), soft: Color(hex: 0x8796c4), accent: Color(hex: 0x6f86d6), fill: Color(hex: 0x111a33)),
         Accent(id: "Moss", surface: Color(hex: 0x0f1309), border: Color(hex: 0x222b12), soft: Color(hex: 0x9aa874), accent: Color(hex: 0xa8c95a), fill: Color(hex: 0x171e0c)),
         Accent(id: "Graphite", surface: Color(hex: 0x151515), border: Color(hex: 0x2b2b2b), soft: Color(hex: 0xa3a3a3), accent: Color(hex: 0xd4d4d4), fill: Color(hex: 0x1e1e1e)),
+        // Nothing's look with lime in place of its red: monochrome, lime only on what's on or selected.
+        Accent(id: "Nothing", surface: Color(hex: 0x0c0c0c), border: Color(hex: 0x4d6317), soft: Color(hex: 0xc6ff3d), accent: Color(hex: 0xc6ff3d), fill: Color(hex: 0x182008)),
         Accent(id: "Plum", surface: Color(hex: 0x140e1c), border: Color(hex: 0x2a1e38), soft: Color(hex: 0xae9bc8), accent: Color(hex: 0xb08cf5), fill: Color(hex: 0x1d1428)),
     ]
 

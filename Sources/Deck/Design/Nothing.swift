@@ -30,7 +30,7 @@ struct CapsLabel: View {
     var body: some View { Text(text.uppercased()).font(F.mono(10)).tracking(1).foregroundStyle(color).lineLimit(1) }
 }
 
-/// A square toggle button, like a quick setting: icon and one word; on is inverted (white fill, black icon).
+/// A square toggle button, like a quick setting: icon and one word; on is lit (lime fill, black icon).
 struct QuickButton: View {
     let icon: String
     let title: String
@@ -49,8 +49,8 @@ struct QuickButton: View {
             .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
             .padding(12)
             .foregroundStyle(on ? Color.black : C.text)
-            .background(RoundedRectangle(cornerRadius: 12).fill(on ? C.text : C.tile))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(on ? C.text : hover && enabled ? C.borderHover : C.border, lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 12).fill(on ? C.lime : C.tile))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(on ? C.lime : hover && enabled ? C.borderHover : C.border, lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
