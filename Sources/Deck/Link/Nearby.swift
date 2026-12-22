@@ -36,7 +36,7 @@ struct Presence {
     enum Pause: Hashable { case locked, asleep, bluetooth }
 
     var threshold: Double
-    var grace: TimeInterval = 30
+    var grace: TimeInterval = 60   // 30 s could lock someone still at the Mac (phone in a pocket, Android pausing Deck)
     private(set) var smoothed: Double?
     private(set) var lastHeard: Date?
     private(set) var lastNear: Date?

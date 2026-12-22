@@ -531,15 +531,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(413, b"too large\n")
         if size < 1:
             return self._reply(400, b"bad size\n")
-        os.makedirs(TRANSFER_DIR, mode=0o700, exist_ok=True)
-        # Room for every waiting transfer to finish, plus this one, still leaving MIN_FREE.
-        owed = sum(max(0, n - file_size(transfer_path(t))) for t, n in self.server.store.xfer_all())
-        if disk_usage(TRANSFER_DIR).free - owed - size < MIN_FREE:
-            return self._json({"error": "disk full"}, 507)
-        tid = self.server.store.xfer_new(size)
-        if tid is None:
-            return self._json({"error": "too many transfers"}, 507)
-        os.close(os.open(transfer_path(tid), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        tid = None
+        try:
+            os.makedirs(TRANSFER_DIR, mode=0o700, exist_ok=True)
+            # Room for every waiting transfer to finish, plus this one, still leaving MIN_FREE.
+            owed = sum(max(0, n - file_size(transfer_path(t))) for t, n in self.server.store.xfer_all())
+            if disk_usage(TRANSFER_DIR).free - owed - size < MIN_FREE:
+                return self._json({"error": "disk full"}, 507)
+            tid = self.server.store.xfer_new(size)
+            if tid is None:
+                return self._json({"error": "too many transfers"}, 507)
+            os.close(os.open(transfer_path(tid), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        except OSError:
+            # No row without its file: a half-made transfer would hold its space until expiry.
+            if tid is not None:
+                self.server.store.xfer_drop(tid)
+            return self._json({"error": "storage unavailable"}, 503)
         self._json({"id": tid})
 
     def _transfer_put(self, path, size, query):

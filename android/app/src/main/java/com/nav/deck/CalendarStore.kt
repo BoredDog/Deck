@@ -32,7 +32,7 @@ data class Cal(val id: Long, val name: String, val accountType: String, val acco
 data class Happening(
     val title: String, val begin: Instant, val end: Instant, val allDay: Boolean,
     val calendar: String = "", val color: Int? = null, val eventId: Long? = null,
-    val editable: Boolean = false, val repeats: Boolean = false, val instance: Long = 0,
+    val editable: Boolean = false, val repeats: Boolean = false, val instance: Long = 0, val exception: Boolean = false,
 )
 
 /** An event's times as Android stores them: all-day ones as UTC midnights in the UTC zone. */
@@ -127,7 +127,10 @@ class CalendarStore(private val cr: ContentResolver) {
     /** Deletes an event, or for a repeating one just this occurrence (a cancelled exception). */
     fun delete(h: Happening): Boolean {
         val id = h.eventId ?: return false
-        val ok = if (h.repeats) exception(h, ContentValues().apply { put(Events.STATUS, Events.STATUS_CANCELED) })
+        val cancel = ContentValues().apply { put(Events.STATUS, Events.STATUS_CANCELED) }
+        val ok = if (h.repeats) exception(h, cancel)
+        // One occurrence you changed earlier: deleting its row would bring the original occurrence back, so cancel it.
+        else if (h.exception) cr.update(ContentUris.withAppendedId(Events.CONTENT_URI, id), cancel, null, null) > 0
         else cr.delete(ContentUris.withAppendedId(Events.CONTENT_URI, id), null, null) > 0
         if (ok) sync()
         return ok
@@ -168,7 +171,7 @@ class CalendarStore(private val cr: ContentResolver) {
         val out = mutableListOf<Happening>()
         cr.query(
             uri, arrayOf(Instances.TITLE, Instances.BEGIN, Instances.END, Instances.ALL_DAY, Instances.CALENDAR_ID, Instances.DISPLAY_COLOR, Instances.EVENT_ID, Instances.STATUS,
-                Instances.RRULE, Instances.RDATE, Instances.IS_ORGANIZER),
+                Instances.RRULE, Instances.RDATE, Instances.IS_ORGANIZER, Instances.ORIGINAL_ID),
             null, null, "${Instances.BEGIN} ASC",
         )?.use { c ->
             while (c.moveToNext()) {
@@ -185,7 +188,7 @@ class CalendarStore(private val cr: ContentResolver) {
                     c.getString(0)?.ifBlank { null } ?: "(No title)", begin, end, allDay,
                     cal.label, if (c.isNull(5)) null else c.getInt(5), c.getLong(6),
                     // Only events you organised: changing someone else's meeting would decline or change it for everyone.
-                    editable = cal.id in writable && (c.isNull(10) || c.getInt(10) != 0), repeats = !c.getString(8).isNullOrEmpty() || !c.getString(9).isNullOrEmpty(), instance = c.getLong(1),
+                    editable = cal.id in writable && (c.isNull(10) || c.getInt(10) != 0), repeats = !c.getString(8).isNullOrEmpty() || !c.getString(9).isNullOrEmpty(), instance = c.getLong(1), exception = !c.isNull(11),
                 )
             }
         }

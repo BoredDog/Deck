@@ -124,14 +124,14 @@ object Relay {
 
     /**
      * Which of a call notification's actions answer and decline it, as indexes into `titles` (null when missing).
-     * By title first (English dialers); otherwise CallStyle's order: decline, then answer.
+     * By title (English dialers). Unknown titles give nulls, never a guess: a guessed order could decline when you answer.
+     * CallStyle dialers don't need this: they name both intents in the extras.
      */
     fun callActions(titles: List<String>): Pair<Int?, Int?> {
         val t = titles.map { it.lowercase() }
         val answer = t.indexOfFirst { "answer" in it || "accept" in it }.takeIf { it >= 0 }
         val decline = t.indexOfFirst { "decline" in it || "reject" in it || "dismiss" in it || "hang up" in it }.takeIf { it >= 0 }
-        if (answer != null || decline != null) return answer to decline
-        return if (titles.size == 2) 1 to 0 else null to null
+        return answer to decline
     }
 
     /** The caller's number from a Person's uri ("tel:+91…"), else null. */

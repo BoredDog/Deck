@@ -317,8 +317,10 @@ class NotifyListener : NotificationListenerService() {
     private val textLast = HashMap<String, Long>()
     /** Each text notification's Reply action, for `notify.reply`. */
     private val replies = HashMap<String, Notification.Action>()
-    /** Ringing calls' Answer and Decline, for `call.answer` / `call.decline`. */
-    private val calls = HashMap<String, Pair<PendingIntent?, PendingIntent?>>()
+    /** Ringing calls by notification key: Answer, Decline and this ring's wire key. Dialers reuse one key for every call,
+     *  so the Mac gets `<key>#<ring>` and a late tap meant for an earlier call matches nothing. */
+    private class Ring(val answer: PendingIntent?, val decline: PendingIntent?, val wire: String)
+    private val calls = HashMap<String, Ring>()
 
     override fun onListenerConnected() { live = this }
     override fun onListenerDisconnected() { if (live === this) live = null }
@@ -377,20 +379,21 @@ class NotifyListener : NotificationListenerService() {
         if (n.category != Notification.CATEGORY_CALL || !Phone.callsOn(this) || LinkSync.link(this) == null) return false
         val x = n.extras
         if (!Relay.ringing(x.getInt(Notification.EXTRA_CALL_TYPE), n.fullScreenIntent != null)) {
-            if (calls.remove(sbn.key) != null) Phone.sendCall(this, "call.end", "key" to sbn.key)
+            calls.remove(sbn.key)?.let { Phone.sendCall(this, "call.end", "key" to it.wire) }
             return true
         }
         val acts = n.actions.orEmpty()
         val (a, d) = Relay.callActions(acts.map { it.title?.toString().orEmpty() })
         val answer = x.getParcelable(Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java) ?: a?.let { acts[it].actionIntent }
         val decline = x.getParcelable(Notification.EXTRA_DECLINE_INTENT, PendingIntent::class.java) ?: d?.let { acts[it].actionIntent }
-        val first = sbn.key !in calls
-        calls[sbn.key] = answer to decline
-        if (first) {
+        val old = calls[sbn.key]
+        val wire = old?.wire ?: "${sbn.key}#${sbn.postTime}"
+        calls[sbn.key] = Ring(answer, decline, wire)
+        if (old == null) {
             val p = x.getParcelable(Notification.EXTRA_CALL_PERSON, android.app.Person::class.java)
             val name = p?.name?.toString()?.takeIf { it.isNotBlank() } ?: x.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
             val number = Relay.callNumber(p?.uri)
-            Phone.sendCall(this, "call.ring", "key" to sbn.key, "name" to name.take(200), "number" to (number ?: org.json.JSONObject.NULL))
+            Phone.sendCall(this, "call.ring", "key" to wire, "name" to name.take(200), "number" to (number ?: org.json.JSONObject.NULL))
         }
         return true
     }
@@ -412,7 +415,7 @@ class NotifyListener : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         // textLast is kept: a chat's next notification may repost messages already sent.
         replies.remove(sbn.key)
-        if (calls.remove(sbn.key) != null) Phone.sendCall(this, "call.end", "key" to sbn.key)
+        calls.remove(sbn.key)?.let { Phone.sendCall(this, "call.end", "key" to it.wire) }
         if (liveLast.remove(sbn.key) != null) LinkSync.post(this, "live.end", "key" to sbn.key, slot = "live-${sbn.key}")
         if (sent.remove(sbn.key) != null) LinkSync.post(this, "notify.remove", "key" to sbn.key)
     }
@@ -432,7 +435,8 @@ class NotifyListener : NotificationListenerService() {
         /** Presses a ringing call's own Answer or Decline, as asked from the Mac. Nothing if it has stopped ringing. */
         fun callAction(key: String, answer: Boolean) {
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                val pi = live?.calls?.get(key)?.let { if (answer) it.first else it.second }
+                val r = live?.calls?.get(key.substringBeforeLast('#'))?.takeIf { it.wire == key }
+                val pi = if (answer) r?.answer else r?.decline
                 runCatching { pi?.send() }
             }
         }

@@ -120,7 +120,7 @@ import Network
 
     /// A message for the phone (e.g. `call.answer`) straight over this link; false when the phone isn't connected, so it goes through the mailbox.
     func send(_ type: String, _ fields: [String: Any]) -> Bool {
-        guard let c = conns.values.first(where: { $0.session.authed }) else { return false }
+        guard let c = conns.values.first(where: { $0.session.authed && $0.peer == nil }) else { return false }   // never a Deck Drop file connection
         send(fields.merging(["type": type, "at": Link.ms(.now)]) { $1 }, to: c)
         return true
     }

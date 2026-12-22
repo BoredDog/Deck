@@ -204,7 +204,7 @@ class RelayTests {
         assertFalse(Relay.ringing(0, fullScreen = false))
         assertEquals(1 to 0, Relay.callActions(listOf("Decline", "Answer")))
         assertEquals(0 to 1, Relay.callActions(listOf("ACCEPT", "Reject")))
-        assertEquals(1 to 0, Relay.callActions(listOf("x", "y")))
+        assertEquals(null to null, Relay.callActions(listOf("x", "y")))
         assertEquals(null to null, Relay.callActions(listOf("Speaker")))
         assertEquals("+919876543210", Relay.callNumber("tel:%2B919876543210"))
         assertEquals("+919876543210", Relay.callNumber("tel:+919876543210"))

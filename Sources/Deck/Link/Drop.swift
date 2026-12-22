@@ -191,8 +191,8 @@ enum DropCrypto {
                 try l.write(data)
                 self.show(l.id, name, sending: false, done: l.got, of: size)
             }
-            await DropRelay.delete(tid, server)
-            await finish(l)
+            // The server copy goes only once the file is safely in place, so a failed save can be fetched again.
+            if await finish(l) { await DropRelay.delete(tid, server) }
         } catch {
             l.abort()
             fail(l.id, "Couldn't get \(name)", DropRelay.text(error))
@@ -286,7 +286,7 @@ enum DropCrypto {
 
     /// Quarantined like a browser download, then moved to its free name (" 2" on a clash) in Downloads, or for a scan
     /// in its course folder.
-    private func finish(_ l: Landing) async {
+    @discardableResult private func finish(_ l: Landing) async -> Bool {
         do {
             try l.handle.close()
             var q = URLResourceValues()
@@ -300,9 +300,11 @@ enum DropCrypto {
             let place = folder == Self.downloads ? "Downloads" : folder.lastPathComponent
             Island.shared.post(IslandAlert(kind: .received, title: "\(url.lastPathComponent) from phone", body: "In \(place)", reveal: url))
             Companion.shared.post(title: "File from phone", body: "\(url.lastPathComponent) is in \(place)", info: ["reveal": url.path])
+            return true
         } catch {
             l.abort()
             fail(l.id, "Couldn't save \(l.name)", "")
+            return false
         }
     }
 

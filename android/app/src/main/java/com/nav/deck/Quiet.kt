@@ -55,7 +55,9 @@ object Quiet {
         val focus = on(c) && access && LinkSync.link(c) != null && focusing(LinkSync.view(c)?.focus, SystemClock.elapsedRealtime())
         if (!focus && mine == null) return
         val (filter, next) = step(focus, nm.currentInterruptionFilter, mine)
-        if (filter != null && access) runCatching { nm.setInterruptionFilter(filter) }
+        // Access taken away: keep owning it, so Do Not Disturb still goes back off once access returns.
+        if (filter != null && !access) return
+        if (filter != null) runCatching { nm.setInterruptionFilter(filter) }
         p.edit().putString("quietMine", next).apply()
     }
 }

@@ -29,8 +29,8 @@ final class NearbyTests: XCTestCase {
         XCTAssertFalse(p.shouldLock(at: t0 + 3600))
         p.heard(rssi: -60, at: t0 + 20)
         XCTAssertTrue(p.seen)
-        XCTAssertFalse(p.shouldLock(at: t0 + 49))
-        XCTAssertTrue(p.shouldLock(at: t0 + 50))
+        XCTAssertFalse(p.shouldLock(at: t0 + 79))
+        XCTAssertTrue(p.shouldLock(at: t0 + 80))
     }
 
     func testWeakSignalCountsAsGone() {
@@ -38,8 +38,8 @@ final class NearbyTests: XCTestCase {
         var p = Presence(threshold: -80)
         p.heard(rssi: -60, at: t0)
         // Walking away: still heard, but the smoothed signal sinks under the threshold.
-        for i in 1...40 { p.heard(rssi: -95, at: t0 + Double(i)) }
-        XCTAssertTrue(p.shouldLock(at: t0 + 40))
+        for i in 1...70 { p.heard(rssi: -95, at: t0 + Double(i)) }
+        XCTAssertTrue(p.shouldLock(at: t0 + 70))
         // One weak blip among strong ones doesn't drop the average under.
         var q = Presence(threshold: -80)
         for i in 0..<10 { q.heard(rssi: -65, at: t0 + Double(i)) }
@@ -56,13 +56,14 @@ final class NearbyTests: XCTestCase {
         // Waking gives a fresh grace period instead of locking at once.
         p.resume(.asleep, at: t0 + 300)
         XCTAssertFalse(p.shouldLock(at: t0 + 310))
-        XCTAssertTrue(p.shouldLock(at: t0 + 330))
+        XCTAssertFalse(p.shouldLock(at: t0 + 340))
+        XCTAssertTrue(p.shouldLock(at: t0 + 360))
         // Locked, then unlocked with the phone away: not armed until the phone is seen again.
         p.pause(.locked)
         p.resume(.locked, at: t0 + 400)
         XCTAssertFalse(p.shouldLock(at: t0 + 4000))
         p.heard(rssi: -60, at: t0 + 4000)
-        XCTAssertTrue(p.shouldLock(at: t0 + 4030))
+        XCTAssertTrue(p.shouldLock(at: t0 + 4060))
         p.pause(.bluetooth)
         XCTAssertFalse(p.shouldLock(at: t0 + 5000))
     }
