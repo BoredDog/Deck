@@ -144,6 +144,7 @@ class DropWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     private val item = JSONObject(inputData.getString("item") ?: "{}")
     private val name = item.optString("name")
     private val size = item.optLong("size")
+    /** The progress notification; the result goes out as `note + 1`, as WorkManager clears `note` when the job ends. */
     private val note = item.optString("id").hashCode()
     private var shownAt = 0L
     private var title = ""
@@ -164,10 +165,13 @@ class DropWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             if (stopReason == WorkInfo.STOP_REASON_CANCELLED_BY_APP) cancelled(link) // Cancel in the notification; any other stop resumes later
             throw e
         } catch (e: Final) {
-            done(); Drop.result(c, note, "Couldn't get $name", e.message.orEmpty()); Result.success()
+            done(); Drop.result(c, note + 1, "Couldn't get $name", e.message.orEmpty()); Result.success()
         } catch (e: Exception) {
             // Network trouble: WorkManager tries again with backoff, a few times.
-            if (runAttemptCount < 5) Result.retry() else { done(); Drop.result(c, note, "Couldn't move $name", "Check your connection and try again"); Result.success() }
+            if (runAttemptCount < 5) Result.retry() else { done(); Drop.result(c, note + 1, "Couldn't move $name", "Check your connection and try again"); Result.success() }
+        } finally {
+            // Shown by hand when Android didn't allow the foreground: it mustn't stay behind.
+            runCatching { c.getSystemService(NotificationManager::class.java).cancel(note) }
         }
     }
 
@@ -199,17 +203,17 @@ class DropWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     private suspend fun out(link: Link): Result {
         connect(link, 4000)?.use { conn ->
             val ok = try { push(conn) } catch (e: CancellationException) { runCatching { conn.send(JSONObject().put("type", "cancel")) }; throw e } catch (e: Exception) { false }
-            if (ok) { done(); Drop.result(c, note, "Sent to ${link.name}", name); return Result.success() }
+            if (ok) { done(); Drop.result(c, note + 1, "Sent to ${link.name}", name); return Result.success() }
         }
         if (!item.optBoolean("relay")) {
             done()
-            Drop.result(c, note, "Couldn't send $name", "Your Mac isn't on this Wi-Fi.")
+            Drop.result(c, note + 1, "Couldn't send $name", "Your Mac isn't on this Wi-Fi.")
             return Result.success()
         }
         val tid = upload(link)
         LinkSync.post(c, "share.file", "transferId" to tid, "name" to name, "size" to size, *listOfNotNull(item.optString("kind").takeIf { it == "scan" }?.let { "kind" to it }).toTypedArray())
         done()
-        Drop.result(c, note, "Sent to ${link.name}", name)
+        Drop.result(c, note + 1, "Sent to ${link.name}", name)
         return Result.success()
     }
 
@@ -350,7 +354,7 @@ class DropWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
 
     private fun received(link: Link, uri: Uri) {
         done()
-        Drop.result(c, note, name, "From ${link.name} · in Downloads",
+        Drop.result(c, note + 1, name, "From ${link.name} · in Downloads",
             Intent(Intent.ACTION_VIEW).setDataAndType(uri, Drop.mime(name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
     }
 

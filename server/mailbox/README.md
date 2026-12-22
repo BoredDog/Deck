@@ -20,6 +20,10 @@ rm -r "$HOME/Backups/Deck/Nord 4/Shared/2026-12-18"   # remove what you don't wa
 
 Uploads stop with "disk full" when less than 10 GiB would be left free.
 
+## Deck Drop transfers
+
+Big files between your Mac and phone (Deck Drop) pass through here when the two aren't on the same Wi-Fi. Unlike backups, **these are encrypted end to end**: the sending device seals the file before upload, and the server only stores ciphertext under a random id, with no file name. They live in `~/Containers/deck-mailbox/data/transfers` (inside the container: `/data/transfers`). The receiving device deletes each one as soon as it has it; anything left is deleted 24 hours after upload. At most 64 wait at once, each up to 16 GiB, and an upload is refused when less than 10 GiB would be left free.
+
 ## Install
 
 From the Mac, copy this folder to the server and run the setup script there:
@@ -40,7 +44,7 @@ Copy the new folder over the old one and run `./setup.sh` again. It keeps your t
 ## Logs and status
 
 ```sh
-docker logs -f deck-mailbox        # one line per request: method, path (box id and backup names hidden), status
+docker logs -f deck-mailbox        # one line per request: method, path (box ids, transfer ids and backup names hidden), status
 docker ps --filter name=deck-mailbox
 tailscale funnel status
 ```
