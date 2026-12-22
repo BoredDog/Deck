@@ -232,6 +232,7 @@ private fun TodayTab(resumes: Int, page: String?, push: (String) -> Unit, back: 
         page == "search" -> return SearchPage(back)
         page == "newDeadline" -> return NewDeadlinePage(back)
         page == "done" -> return DoneDeadlinesPage(deadlines, push, back)
+        page == "event" -> return EventPage(editing, back)
         page != null && page.startsWith("deadline:") -> return DeadlinePage(deadlines.find { it.key == page.removePrefix("deadline:") }, back)
     }
     fun granted() = listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
@@ -257,7 +258,7 @@ private fun TodayTab(resumes: Int, page: String?, push: (String) -> Unit, back: 
                 }
             }
         } else QuickAdd(store, resumes, linked, focusAdd) { changes++ }
-        Schedule(store.takeIf { allowed }, snap?.events.orEmpty(), resumes + changes)
+        Schedule(store.takeIf { allowed }, snap?.events.orEmpty(), resumes + changes, push)
         // While linked, the Mac fetches Moodle, so the phone's own connect is hidden.
         if (linked) DeadlinesSection(deadlines, push) else if (allowed) MoodleSection(store, resumes, push)
     }
@@ -368,7 +369,7 @@ fun SmartPolishPage(back: () -> Unit) {
 
 /** Today and tomorrow, as iOS Calendar shows them: the phone's calendars and the Mac's, each with its colour. */
 @Composable
-private fun Schedule(store: CalendarStore?, mac: List<Happening>, refresh: Int) {
+private fun Schedule(store: CalendarStore?, mac: List<Happening>, refresh: Int, push: (String) -> Unit) {
     val ctx = LocalContext.current
     var phone by remember { mutableStateOf<List<Happening>?>(null) }
     var changed by remember { mutableIntStateOf(0) }
@@ -390,17 +391,23 @@ private fun Schedule(store: CalendarStore?, mac: List<Happening>, refresh: Int) 
     val (todays, tomorrow) = list.partition { it.begin.atZone(zone).toLocalDate() <= today }
     Section("Today") {
         if (todays.isEmpty()) EmptyRow(if (tomorrow.isEmpty()) "Nothing on your calendar." else "Nothing else today.")
-        todays.forEach { EventRow(it) }
+        todays.forEach { EventRow(it, push) }
     }
     if (tomorrow.isNotEmpty()) Section("Tomorrow") {
-        (if (all) tomorrow else tomorrow.take(4)).forEach { EventRow(it) }
+        (if (all) tomorrow else tomorrow.take(4)).forEach { EventRow(it, push) }
         if (tomorrow.size > 4) ActionRow(if (all) "Show less" else "Show all ${tomorrow.size}") { all = !all }
     }
 }
 
-/** A coloured bar for its calendar, the title, the time and calendar. Tinted with "Now" while it's on; tap opens it in the calendar app. */
+/** The event the event page shows; set by the row that opens it. */
+private var editing by mutableStateOf<Happening?>(null)
+
+/**
+ * A coloured bar for its calendar, the title, the time and calendar. Tinted with "Now" while it's on.
+ * Tap: an event the phone can change opens Deck's event page; another phone event opens in the calendar app.
+ */
 @Composable
-private fun EventRow(h: Happening) {
+private fun EventRow(h: Happening, push: (String) -> Unit) {
     val ctx = LocalContext.current
     val now = Instant.now()
     val on = !h.allDay && h.begin <= now && h.end > now
@@ -412,7 +419,7 @@ private fun EventRow(h: Happening) {
         start = 12.dp,
         leading = { Box(Modifier.width(3.dp).height(36.dp).background(h.color?.let { Color(it) } ?: C.text2, RoundedCornerShape(2.dp))) },
         trailing = if (on) { { Row(verticalAlignment = Alignment.CenterVertically) { Dot(C.live); Txt("NOW", F.label, Modifier.padding(start = 6.dp), maxLines = 1) } } } else null,
-        onClick = h.eventId?.let { id ->
+        onClick = if (h.editable) { { editing = h; push("event") } } else h.eventId?.let { id ->
             {
                 val i = Intent(Intent.ACTION_VIEW, ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id))
                 if (!h.allDay) i.putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, h.begin.toEpochMilli()).putExtra(CalendarContract.EXTRA_EVENT_END_TIME, h.end.toEpochMilli())
@@ -421,6 +428,63 @@ private fun EventRow(h: Happening) {
             }
         },
     )
+}
+
+/** Change an event's title, day and time, or delete it. Typing the day and time reads it like quick add. */
+@Composable
+private fun EventPage(h: Happening?, back: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    PushedScreen("Event", back) {
+        if (h == null) {
+            Section { GreyRow("This event isn't on your calendar any more.") }
+            return@PushedScreen
+        }
+        val zone = ZoneId.systemDefault()
+        val was = remember(h) { whenText(h, zone) }
+        var title by remember(h) { mutableStateOf(h.title) }
+        var whenText by remember(h) { mutableStateOf(was) }
+        var confirm by remember(h) { mutableStateOf(false) }
+        var problem by remember(h) { mutableStateOf<String?>(null) }
+        val moved = whenText.trim() != was
+        val p = if (moved) QuickParse.parse(whenText, LocalDateTime.now()) else null
+        val times = p?.let { Times.of(it, zone) }
+        val ready = title.isNotBlank() && (title.trim() != h.title || moved) && (!moved || times != null)
+        fun run(work: (CalendarStore) -> Boolean) = scope.launch {
+            val ok = withContext(Dispatchers.IO) { runCatching { work(CalendarStore(ctx.contentResolver)) }.getOrDefault(false) }
+            if (ok) back() else problem = "Couldn't change it."
+        }
+        fun save() { if (ready) run { it.update(h, title.trim(), times) } }
+
+        val reading = when {
+            !moved -> null
+            p?.start == null -> "Add a day or time."
+            else -> preview(p, null)
+        }
+        Section(
+            footer = problem ?: listOfNotNull(reading, "Only this one changes.".takeIf { h.repeats }).joinToString(" ").ifEmpty { null },
+            footerColor = if (problem != null || (moved && times == null)) C.warn else C.text2,
+        ) {
+            FieldRow(title, { title = it; problem = null }, "Title")
+            FieldRow(whenText, { whenText = it; problem = null }, "When, like Friday 3-4pm", onDone = ::save)
+        }
+        FilledButton("Save", enabled = ready, onClick = ::save)
+        Section {
+            if (!confirm) ActionRow("Delete event", C.red) { confirm = true }
+            else {
+                ListRow(if (h.repeats) "Delete this one?" else "Delete “${h.title}”?", titleLines = Int.MAX_VALUE)
+                ActionRow("Delete", C.red) { run { it.delete(h) } }
+                ActionRow("Cancel") { confirm = false }
+            }
+        }
+    }
+}
+
+/** An event's day and time as the event page's field shows it, in words quick add reads back the same: "22 Dec 15:00-16:00", "22 Dec". */
+fun whenText(h: Happening, zone: ZoneId): String {
+    val b = h.begin.atZone(zone)
+    val day = DateTimeFormatter.ofPattern("d MMM", java.util.Locale.ENGLISH).format(b)
+    return if (h.allDay) day else "$day ${timeFmt.format(b)}-${timeFmt.format(h.end.atZone(zone))}"
 }
 
 @Composable

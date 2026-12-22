@@ -93,6 +93,29 @@ final class PlanFocusTests: XCTestCase {
         }
     }
 
+    /// 2026-12-22: "tomm" wasn't tomorrow, and "3-5pm" started at 5pm. The phone's table in QuickParseTests.kt has the rest.
+    func testShorthandAndRanges() {
+        let now = Date()
+        let want = QuickAdd.parse("Gym tomorrow 6pm", now: now)
+        for s in ["Gym tomm 6pm", "Gym tmrrw 6pm", "Gym tomo 6pm", "Gym 2morrow 6pm", "Gym tommorrow 6pm", "Gym tmrow 6pm", "Gym Tomm 6PM"] {
+            let p = QuickAdd.parse(s, now: now)
+            XCTAssertEqual(p.date, want.date, s)
+            XCTAssertEqual(p.title, "Gym", s)
+        }
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: now)!
+        for (s, h, m, minutes) in [("study tomm 3-5pm", 15, 0, 120), ("study tomorrow 10:30-11:45", 10, 30, 75),
+                                   ("call tomm 3p", 15, 0, 60), ("run tomm morning", 9, 0, 60), ("call tomm at 3:30", 15, 30, 60)] {
+            let p = QuickAdd.parse(s, now: now)
+            XCTAssertTrue(p.hasTime, s)
+            XCTAssertEqual(p.date, cal.date(bySettingHour: h, minute: m, second: 0, of: tomorrow), s)
+            XCTAssertEqual(p.minutes, minutes, s)
+        }
+        let party = QuickAdd.parse("party tonite", now: now)
+        XCTAssertEqual(party.title, "Party")
+        XCTAssertFalse(party.hasTime)
+        XCTAssertEqual(party.date, cal.startOfDay(for: now))
+    }
+
     func testTyposInLengths() {
         XCTAssertEqual(QuickAdd.parse("Call tomorrow 11am for hlaf an hour", now: Date()).minutes, 30)
         XCTAssertEqual(QuickAdd.parse("Call tomorrow 11am for an hoir", now: Date()).minutes, 60)

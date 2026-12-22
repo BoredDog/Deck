@@ -5,7 +5,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 class QuickParseTests {
     // Monday 16 Nov 2026, 10:00. Pinned so the tests don't depend on when they run.
@@ -270,5 +273,158 @@ class QuickParseTests {
         assertEquals(at(11, 17, 17), r.start)
         assertEquals("Call mum", p("call mum, remind me").title)
         assertEquals("Buy milk", p("remind me buy milk").title)
+    }
+
+    // MARK: the big table (2026-12-22: "tomm" wasn't tomorrow). Monday 16 Nov 2026, 10:00. Null start: no day or time.
+
+    private class Case(val text: String, val title: String, val start: LocalDateTime?, val hasTime: Boolean = true, val minutes: Int = 60)
+
+    @Test fun shorthandTyposTimesAndRanges() {
+        fun c(text: String, title: String, start: LocalDateTime?, hasTime: Boolean = start?.let { it.hour != 0 || it.minute != 0 } ?: false, minutes: Int = 60) =
+            Case(text, title, start, hasTime, minutes)
+        val cases = listOf(
+            // tomorrow, however it's typed
+            c("meeting tomm at 3", "Meeting", at(11, 17, 15)),
+            c("meeting tomm 3pm", "Meeting", at(11, 17, 15)),
+            c("gym tmrw 6pm", "Gym", at(11, 17, 18)),
+            c("gym tmr 6pm", "Gym", at(11, 17, 18)),
+            c("gym tmrrw 6pm", "Gym", at(11, 17, 18)),
+            c("gym tmrow 6pm", "Gym", at(11, 17, 18)),
+            c("gym tomo 6pm", "Gym", at(11, 17, 18)),
+            c("gym 2moro 6pm", "Gym", at(11, 17, 18)),
+            c("gym 2morrow 6pm", "Gym", at(11, 17, 18)),
+            c("gym tommorow 6pm", "Gym", at(11, 17, 18)),
+            c("gym tomorow 6pm", "Gym", at(11, 17, 18)),
+            c("gym tommorrow 6pm", "Gym", at(11, 17, 18)),
+            c("Gym Tomm 6PM", "Gym", at(11, 17, 18)),
+            // today, tonight, later
+            c("lunch tdy 1pm", "Lunch", at(11, 16, 13)),
+            c("lunch 2day 1pm", "Lunch", at(11, 16, 13)),
+            c("party tonite at 9", "Party", at(11, 16, 21)),
+            c("party tonight 11:30", "Party", at(11, 16, 23, 30)),
+            c("party tonight", "Party", at(11, 16)),
+            c("dinner tomorrow night at 8", "Dinner", at(11, 17, 20)),
+            c("haircut day after tomorrow 6pm", "Haircut", at(11, 18, 18)),
+            c("haircut overmorrow 6pm", "Haircut", at(11, 18, 18)),
+            c("haircut day after tomm 6pm", "Haircut", at(11, 18, 18)),
+            c("review next week", "Review", at(11, 23)),
+            c("review nxt wk", "Review", at(11, 23)),
+            c("exam in a week", "Exam", at(11, 23)),
+            // weekdays, short and misspelt
+            c("sync next mon 2pm", "Sync", at(11, 23, 14)),
+            c("sync this fri 2pm", "Sync", at(11, 20, 14)),
+            c("standup mon 2pm", "Standup", at(11, 16, 14)),
+            c("standup tue 9am", "Standup", at(11, 17, 9)),
+            c("standup tues 9am", "Standup", at(11, 17, 9)),
+            c("standup wed 9am", "Standup", at(11, 18, 9)),
+            c("standup weds 9am", "Standup", at(11, 18, 9)),
+            c("standup thu 9am", "Standup", at(11, 19, 9)),
+            c("standup thur 9am", "Standup", at(11, 19, 9)),
+            c("standup thurs 9am", "Standup", at(11, 19, 9)),
+            c("standup fri 9am", "Standup", at(11, 20, 9)),
+            c("standup sat 9am", "Standup", at(11, 21, 9)),
+            c("standup sun 9am", "Standup", at(11, 22, 9)),
+            c("gym wendesday 6pm", "Gym", at(11, 18, 18)),
+            c("gym thrusday 6pm", "Gym", at(11, 19, 18)),
+            c("gym tuseday 6pm", "Gym", at(11, 17, 18)),
+            c("gym saturady 6pm", "Gym", at(11, 21, 18)),
+            // times
+            c("call tomorrow 3 pm", "Call", at(11, 17, 15)),
+            c("call tomorrow 3p", "Call", at(11, 17, 15)),
+            c("call tomorrow 15:00", "Call", at(11, 17, 15)),
+            c("call tomorrow at 1500", "Call", at(11, 17, 15)),
+            c("call tomorrow at 3.30", "Call", at(11, 17, 15, 30)),
+            c("call tomorrow 3:30pm", "Call", at(11, 17, 15, 30)),
+            c("call tomorrow 3.30pm", "Call", at(11, 17, 15, 30)),
+            c("call tomorrow at 3:30", "Call", at(11, 17, 15, 30)),
+            c("call tomorrow at 07:30", "Call", at(11, 17, 7, 30)),
+            c("call tomorrow noon", "Call", at(11, 17, 12)),
+            c("call tomorrow midnight", "Call", at(11, 17), hasTime = true),
+            c("call at 3 o'clock tomorrow", "Call", at(11, 17, 15)),
+            c("call @ 3pm tomorrow", "Call", at(11, 17, 15)),
+            c("call @3 tomorrow", "Call", at(11, 17, 15)),
+            c("run tomorrow morning", "Run", at(11, 17, 9)),
+            c("run tomorrow morning at 7", "Run", at(11, 17, 7)),
+            c("drinks tomorrow evening", "Drinks", at(11, 17, 18)),
+            c("drinks fri evening at 7", "Drinks", at(11, 20, 19)),
+            c("call mum this evening", "Call mum", at(11, 16, 18)),
+            c("call mum in the morning", "Call mum", at(11, 17, 9)),
+            // lengths and ranges
+            c("study tomorrow 3pm for an hour", "Study", at(11, 17, 15)),
+            c("study tomorrow 3pm for 1.5h", "Study", at(11, 17, 15), minutes = 90),
+            c("study tomorrow 3pm for 90 min", "Study", at(11, 17, 15), minutes = 90),
+            c("study tomorrow 3pm for 1h30", "Study", at(11, 17, 15), minutes = 90),
+            c("study tomorrow 3pm for 1 hr 15 mins", "Study", at(11, 17, 15), minutes = 75),
+            c("study tomorrow 3-5pm", "Study", at(11, 17, 15), minutes = 120),
+            c("study tomorrow 3 to 5", "Study", at(11, 17, 15), minutes = 120),
+            c("study tomorrow from 3 to 5pm", "Study", at(11, 17, 15), minutes = 120),
+            c("study tomorrow 10am-12pm", "Study", at(11, 17, 10), minutes = 120),
+            c("study tomorrow 11-1pm", "Study", at(11, 17, 11), minutes = 120),
+            c("study tomorrow 10:30-11:45", "Study", at(11, 17, 10, 30), minutes = 75),
+            c("study tomorrow 10:30–11:45", "Study", at(11, 17, 10, 30), minutes = 75),
+            c("study tomorrow between 2 and 4pm", "Study", at(11, 17, 14), minutes = 120),
+            c("study 3pm-5pm tomorrow", "Study", at(11, 17, 15), minutes = 120),
+            c("shift tomorrow 22:00-02:00", "Shift", at(11, 17, 22), minutes = 240),
+            // dates
+            c("dinner 22nd", "Dinner", at(11, 22)),
+            c("dinner dec 22", "Dinner", at(12, 22)),
+            c("dinner 22 Dec", "Dinner", at(12, 22)),
+            c("dinner 22/12", "Dinner", at(12, 22)),
+            c("dinner 12/22", "Dinner", at(12, 22)),
+            c("dinner Tue 22 Dec 7pm", "Dinner", at(12, 22, 19)),
+            c("dinner on the 22nd at 8", "Dinner", at(11, 22, 8)),   // 8 to 11 stay morning, like "at 9"
+            // words that only look like dates or times
+            c("tomato soup tomorrow", "Tomato soup", at(11, 17)),
+            c("monitor setup friday", "Monitor setup", at(11, 20)),
+            c("satisfy survey tomorrow", "Satisfy survey", at(11, 17)),
+            c("Sunday school tomorrow 10am", "Sunday school", at(11, 17, 10)),
+            c("read chapters 3-5 tomorrow", "Read chapters 3-5", at(11, 17)),
+            c("pages 10-20 tomorrow", "Pages 10-20", at(11, 17)),
+            c("questions 3 and 5", "Questions 3 and 5", null),
+            c("buy milk", "Buy milk", null),
+            c("Tom's party friday", "Tom's party", at(11, 20)),
+            c("flat 3a viewing tomorrow", "Flat 3a viewing", at(11, 17)),
+            c("take 2 tablets tomorrow", "Take 2 tablets", at(11, 17)),
+            c("midway review friday", "Midway review", at(11, 20)),
+            c("tomorrows plan", "Tomorrows plan", null),
+            c("wedding friday 2pm", "Wedding", at(11, 20, 14)),
+            c("version 2.10 release tomorrow", "Version 2.10 release", at(11, 17)),
+            c("room 101 at 9 tomorrow", "Room 101", at(11, 17, 9)),
+        )
+        assertTrue(cases.size >= 60)
+        val wrong = cases.mapNotNull { k ->
+            val r = p(k.text)
+            val got = "${r.title} | ${r.start} | ${r.hasTime} | ${r.minutes}"
+            val want = "${k.title} | ${k.start} | ${k.hasTime} | ${k.minutes}"
+            if (got != want) "${k.text}\n   got  $got\n   want $want" else null
+        }
+        assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
+    }
+
+    // MARK: the event page's day-and-time field reads back as the same event
+
+    @Test fun eventTimesRoundTrip() {
+        val zone = ZoneId.of("Europe/London")
+        val b = at(12, 22, 15).atZone(zone).toInstant()
+        val h = Happening("Viva", b, b.plusSeconds(90 * 60), false)
+        assertEquals("22 Dec 15:00-16:30", whenText(h, zone))
+        val r = p(whenText(h, zone))
+        assertEquals(at(12, 22, 15), r.start)
+        assertEquals(90, r.minutes)
+        val t = Times.of(r, zone)!!
+        assertEquals(b.toEpochMilli(), t.start)
+        assertEquals(b.plusSeconds(90 * 60).toEpochMilli(), t.end)
+        assertEquals("P5400S", t.duration)
+        assertFalse(t.allDay)
+
+        val allDay = Happening("Trip", at(12, 22).atZone(zone).toInstant(), at(12, 23).atZone(zone).toInstant(), true)
+        assertEquals("22 Dec", whenText(allDay, zone))
+        val d = Times.of(p(whenText(allDay, zone)), zone)!!
+        assertEquals(Instant.parse("2026-12-22T00:00:00Z").toEpochMilli(), d.start)
+        assertEquals(at(12, 23).toInstant(ZoneOffset.UTC).toEpochMilli(), d.end)
+        assertEquals("UTC", d.zone)
+        assertEquals("P1D", d.duration)
+        assertTrue(d.allDay)
+        assertNull(Times.of(p("buy milk"), zone))
     }
 }

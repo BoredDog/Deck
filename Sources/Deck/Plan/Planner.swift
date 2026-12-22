@@ -56,7 +56,7 @@ enum QuickAdd {
         pattern: #"\bfor\s+(?:(?:about|around|roughly|approx(?:imately)?|like|~)\s*)?(?:(half)\s+(?:an\s+)?(?:hour|hr)|(?:an?|one)\s+(?:hour|hr)(\s+and\s+a\s+half)?|(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m))\b"#,
         options: .caseInsensitive)
     private static let timeWords = try! NSRegularExpression(
-        pattern: #"\d{1,2}(:\d{2})?\s*(am|pm|a\.m\.|p\.m\.)|\d{1,2}:\d{2}|\bnoon\b|\bmidnight\b|\bat \d{1,2}\b"#,
+        pattern: #"\d{1,2}([:.]\d{2})?\s*(am|pm|a\.m\.|p\.m\.|p\b)|\d{1,2}:\d{2}|\bnoon\b|\bmidnight\b|\b(at|@)\s*\d{1,2}\b|\b(morning|afternoon|evening)\b"#,
         options: .caseInsensitive)
     private static let fillers: Set<String> = ["at", "on", "by", "due", "for", "from", "this", "next"]
     /// "remind me to call mum at 5" or "call mum at 5, remind me": a reminder, not an event (the phone's QuickParse.kt too).
@@ -87,7 +87,15 @@ enum QuickAdd {
     private static let keywords = ["today", "tonight", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday",
         "saturday", "sunday", "january", "february", "april", "august", "september", "october", "november", "december",
         "midnight", "morning", "afternoon", "evening", "hour", "half", "minute", "about", "around"]
-    private static let aliases = ["tmrw": "tomorrow", "tmr": "tomorrow", "tmw": "tomorrow", "2moro": "tomorrow", "abt": "about"]
+    /// Shorthand too far from its word for the typo rule. The same map as the phone (QuickParse.kt `aliases`).
+    private static let aliases = [
+        "tmrw": "tomorrow", "tmr": "tomorrow", "tmw": "tomorrow", "tmrow": "tomorrow", "tmrrw": "tomorrow", "tmrrow": "tomorrow",
+        "tmro": "tomorrow", "tmoro": "tomorrow", "tmorow": "tomorrow", "tomm": "tomorrow", "tomo": "tomorrow", "tomoz": "tomorrow",
+        "tomoro": "tomorrow", "tomrw": "tomorrow", "2moro": "tomorrow", "2morro": "tomorrow", "2morrow": "tomorrow",
+        "2mrw": "tomorrow", "2mro": "tomorrow", "tdy": "today", "tday": "today", "2day": "today",
+        "tonite": "tonight", "tonit": "tonight", "tnite": "tonight", "tonyt": "tonight", "2nite": "tonight", "2night": "tonight",
+        "overmorrow": "day after tomorrow", "weds": "wednesday", "thrus": "thursday", "nxt": "next", "wk": "week", "wks": "weeks", "abt": "about",
+    ]
     private static let notAcronyms: Set<String> = ["mr", "mrs", "ms", "dr", "st", "vs", "pls", "thx", "hmm"]
 
     /// "tomorow" → "tomorrow": the one keyword within 1 edit (2 from 7 letters), else the word as typed.
@@ -173,10 +181,12 @@ enum QuickAdd {
             let at = hasTime ? cal.date(bySettingHour: t.hour ?? 0, minute: t.minute ?? 0, second: 0, of: day)! : day
             return (title(text.replacingCharacters(in: r, with: " ")), at, hasTime, minutes)
         }
-        if m.duration > 0 { date += m.duration }   // "due next Monday" comes back as a range ending on Monday
         if hasTime {
+            // "3-5pm" comes back as 3pm lasting 2 hours.
+            if m.duration > 0, minutes == 60 { minutes = Int(m.duration / 60) }
             if date < now, now.timeIntervalSince(date) < 86_400 { date = cal.date(byAdding: .day, value: 1, to: date)! }
         } else {
+            if m.duration > 0 { date += m.duration }   // "due next Monday" comes back as a range ending on Monday
             date = cal.startOfDay(for: date)
         }
         return (title(text.replacingCharacters(in: r, with: " ")), date, hasTime, minutes)
