@@ -25,11 +25,34 @@ data class Cal(val id: Long, val name: String, val accountType: String, val acco
     }
 }
 
-/** An event in Today's schedule. `eventId` is the phone's calendar row (tap opens it); null for one from the Mac. */
+/**
+ * An event in Today's schedule. `eventId` is the phone's calendar row; null for one from the Mac.
+ * `instance` is Android's own start of this occurrence (UTC midnight when all day), which names it in an exception.
+ */
 data class Happening(
     val title: String, val begin: Instant, val end: Instant, val allDay: Boolean,
     val calendar: String = "", val color: Int? = null, val eventId: Long? = null,
+    val editable: Boolean = false, val repeats: Boolean = false, val instance: Long = 0,
 )
+
+/** An event's times as Android stores them: all-day ones as UTC midnights in the UTC zone. */
+data class Times(val start: Long, val end: Long, val allDay: Boolean, val zone: String) {
+    /** The length the way an exception to a repeating event takes it (Android ignores its DTEND). */
+    val duration get() = if (allDay) "P${(end - start) / 86_400_000}D" else "P${(end - start) / 1000}S"
+
+    companion object {
+        /** Timed: its length. Date only: that whole day. Null without a day. */
+        fun of(p: Parsed, zone: ZoneId): Times? {
+            val start = p.start ?: return null
+            if (!p.hasTime) {
+                val day = start.toLocalDate().atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
+                return Times(day, day + 86_400_000, true, "UTC")
+            }
+            val s = start.atZone(zone).toInstant().toEpochMilli()
+            return Times(s, s + p.minutes * 60_000L, false, zone.id)
+        }
+    }
+}
 
 /** Android's own calendar database: Outlook events go in through it, and the phone-only Moodle calendar lives in it. */
 class CalendarStore(private val cr: ContentResolver) {
@@ -64,33 +87,61 @@ class CalendarStore(private val cr: ContentResolver) {
 
     /** Adds a quick-add line. Timed: its length, alert 15 min before. Date only: all day, alert the evening before. */
     fun add(cal: Cal, p: Parsed, zone: ZoneId = ZoneId.systemDefault()): Boolean {
-        val start = p.start ?: return false
+        val t = Times.of(p, zone) ?: return false
         val v = ContentValues().apply {
             put(Events.CALENDAR_ID, cal.id)
             put(Events.TITLE, p.title)
             put(Events.HAS_ALARM, 1)
-            if (p.hasTime) {
-                val s = start.atZone(zone).toInstant()
-                put(Events.DTSTART, s.toEpochMilli())
-                put(Events.DTEND, s.plusSeconds(p.minutes * 60L).toEpochMilli())
-                put(Events.EVENT_TIMEZONE, zone.id)
-            } else {
-                // Android stores all-day events as UTC midnights.
-                val day = start.toLocalDate().atStartOfDay().toInstant(ZoneOffset.UTC)
-                put(Events.DTSTART, day.toEpochMilli())
-                put(Events.DTEND, day.plusSeconds(86_400).toEpochMilli())
-                put(Events.ALL_DAY, 1)
-                put(Events.EVENT_TIMEZONE, "UTC")
-            }
+            put(Events.DTSTART, t.start)
+            put(Events.DTEND, t.end)
+            put(Events.EVENT_TIMEZONE, t.zone)
+            if (t.allDay) put(Events.ALL_DAY, 1)
         }
         val uri = cr.insert(Events.CONTENT_URI, v) ?: return false
         remind(cr, Reminders.CONTENT_URI, ContentUris.parseId(uri), if (p.hasTime) REMIND_MINUTES else ALL_DAY_REMIND)
-        // Ask the account (Outlook, Google) to sync now rather than whenever it next gets round to it.
-        runCatching {
-            ContentResolver.requestSync(android.accounts.Account(cal.accountName, cal.accountType), CalendarContract.AUTHORITY,
-                android.os.Bundle().apply { putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true); putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true) })
-        }
+        sync(android.accounts.Account(cal.accountName, cal.accountType))
         return true
+    }
+
+    /**
+     * Renames an event and, when `times` is given, moves it. A repeating event changes only this occurrence:
+     * Android's exception insert, the same as "this event" in Google Calendar, so the rest of the series stays.
+     */
+    fun update(h: Happening, title: String, times: Times?): Boolean {
+        val id = h.eventId ?: return false
+        val v = ContentValues().apply {
+            put(Events.TITLE, title)
+            if (times != null) {
+                put(Events.DTSTART, times.start)
+                put(Events.ALL_DAY, if (times.allDay) 1 else 0)
+                put(Events.EVENT_TIMEZONE, times.zone)
+                if (h.repeats) put(Events.DURATION, times.duration) else put(Events.DTEND, times.end)
+            }
+        }
+        val ok = if (h.repeats) exception(h, v.apply { put(Events.STATUS, Events.STATUS_CONFIRMED) })
+        else cr.update(ContentUris.withAppendedId(Events.CONTENT_URI, id), v, null, null) > 0
+        if (ok) sync()
+        return ok
+    }
+
+    /** Deletes an event, or for a repeating one just this occurrence (a cancelled exception). */
+    fun delete(h: Happening): Boolean {
+        val id = h.eventId ?: return false
+        val ok = if (h.repeats) exception(h, ContentValues().apply { put(Events.STATUS, Events.STATUS_CANCELED) })
+        else cr.delete(ContentUris.withAppendedId(Events.CONTENT_URI, id), null, null) > 0
+        if (ok) sync()
+        return ok
+    }
+
+    private fun exception(h: Happening, v: ContentValues): Boolean {
+        v.put(Events.ORIGINAL_INSTANCE_TIME, h.instance)
+        return cr.insert(ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, h.eventId ?: return false), v) != null
+    }
+
+    /** Ask the account (Outlook, Google) to sync now rather than whenever it next gets round to it. Null: every account. */
+    private fun sync(account: android.accounts.Account? = null) = runCatching {
+        ContentResolver.requestSync(account, CalendarContract.AUTHORITY,
+            android.os.Bundle().apply { putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true); putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true) })
     }
 
     /**
@@ -106,13 +157,18 @@ class CalendarStore(private val cr: ContentResolver) {
             ContentUris.appendId(it, from.toEpochMilli()); ContentUris.appendId(it, to.toEpochMilli())
         }.build()
         val cals = mutableMapOf<Long, Cal>()
-        cr.query(Calendars.CONTENT_URI, arrayOf(Calendars._ID, Calendars.CALENDAR_DISPLAY_NAME, Calendars.ACCOUNT_TYPE, Calendars.ACCOUNT_NAME),
+        val writable = mutableSetOf<Long>()
+        cr.query(Calendars.CONTENT_URI, arrayOf(Calendars._ID, Calendars.CALENDAR_DISPLAY_NAME, Calendars.ACCOUNT_TYPE, Calendars.ACCOUNT_NAME, Calendars.CALENDAR_ACCESS_LEVEL),
             "${Calendars.VISIBLE} = 1 AND ${Calendars.ACCOUNT_TYPE} != ?", arrayOf(CalendarContract.ACCOUNT_TYPE_LOCAL), null)?.use { c ->
-            while (c.moveToNext()) cals[c.getLong(0)] = Cal(c.getLong(0), c.getString(1) ?: "Calendar", c.getString(2) ?: "", c.getString(3) ?: "")
+            while (c.moveToNext()) {
+                cals[c.getLong(0)] = Cal(c.getLong(0), c.getString(1) ?: "Calendar", c.getString(2) ?: "", c.getString(3) ?: "")
+                if (c.getInt(4) >= Calendars.CAL_ACCESS_CONTRIBUTOR) writable += c.getLong(0)
+            }
         }
         val out = mutableListOf<Happening>()
         cr.query(
-            uri, arrayOf(Instances.TITLE, Instances.BEGIN, Instances.END, Instances.ALL_DAY, Instances.CALENDAR_ID, Instances.DISPLAY_COLOR, Instances.EVENT_ID, Instances.STATUS),
+            uri, arrayOf(Instances.TITLE, Instances.BEGIN, Instances.END, Instances.ALL_DAY, Instances.CALENDAR_ID, Instances.DISPLAY_COLOR, Instances.EVENT_ID, Instances.STATUS,
+                Instances.RRULE, Instances.RDATE),
             null, null, "${Instances.BEGIN} ASC",
         )?.use { c ->
             while (c.moveToNext()) {
@@ -128,6 +184,7 @@ class CalendarStore(private val cr: ContentResolver) {
                 if (end > now && begin < to) out += Happening(
                     c.getString(0)?.ifBlank { null } ?: "(No title)", begin, end, allDay,
                     cal.label, if (c.isNull(5)) null else c.getInt(5), c.getLong(6),
+                    editable = cal.id in writable, repeats = !c.getString(8).isNullOrEmpty() || !c.getString(9).isNullOrEmpty(), instance = c.getLong(1),
                 )
             }
         }
