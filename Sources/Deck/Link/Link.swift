@@ -265,11 +265,13 @@ enum Link {
         let tasks = await Planner.shared.openTasks()
         let t = FocusTimer.shared
         let sessions = ((try? Store.context.fetch(FetchDescriptor<FocusSession>())) ?? []).map { (start: $0.start, minutes: $0.minutes) }
-        return snapshot(now: .now, mac: macName, tasks: tasks, deadlines: (try? Store.context.fetch(FetchDescriptor<Deadline>())) ?? [],
+        var s = snapshot(now: .now, mac: macName, tasks: tasks, deadlines: (try? Store.context.fetch(FetchDescriptor<Deadline>())) ?? [],
                             inbox: NoteFiles.read(NoteFiles.inboxURL) ?? "",
                             focus: FocusState(running: t.running, paused: t.paused, rest: t.phase == .rest, remaining: t.remaining),
                             sessions: sessions, media: NowPlaying.live.value.map { media($0, volume: SystemVolume.get()) } ?? NSNull(),
                             events: events(), applied: applied())
+        s["near"] = Nearby.on   // the phone sends its Bluetooth code only while this is on
+        return s
     }
 
     /// The snapshot's `media`: what's playing and the output volume, or null when nothing is.

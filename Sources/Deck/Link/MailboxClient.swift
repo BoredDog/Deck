@@ -38,6 +38,7 @@ import SwiftData
     /// Called at launch and after linking: does nothing until a phone is linked and a server is set.
     func startIfLinked() {
         DirectServer.shared.start()   // the same-Wi-Fi remote needs only the key, not the server
+        Nearby.shared.update()
         guard loop == nil, let key = LinkKey.load(), let server else { return }
         if bag.isEmpty { observe() }
         loop = Task { await run(key: key, server: server) }
@@ -80,6 +81,7 @@ import SwiftData
     func unlink() {
         LinkKey.delete()
         DirectServer.shared.stop()
+        Nearby.shared.update()
         stop()
         linked = false
         lastSync = nil
@@ -169,7 +171,7 @@ import SwiftData
     /// Posts a fresh snapshot to `phone` (slot `snapshot`, so only the newest waits there) about 1 s from now.
     /// Every trigger comes through here: changes within that second fold into one post, and posts never overlap.
     /// Best effort: a lost one is replaced by the next change or the phone's next message (at most 5 min away).
-    private func requestSnapshot() {
+    func requestSnapshot() {
         snapshotDue = true
         guard posting == nil else { return }
         posting = Task {

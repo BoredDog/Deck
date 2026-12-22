@@ -147,6 +147,8 @@ A deadline's `key` is its `sourceUID` when it has one, otherwise `"<title>|<due 
 - `applied`: the ids of the last 200 ops the Mac applied or skipped (also in every `notes` message). The phone draws an op on top of the snapshot until its id is in here, then drops it. No clocks are compared.
 - `events`: the Mac's calendar events from now to the end of tomorrow (every calendar, cancelled ones left out), at most 40, oldest first: `{"title","start","end" (ms),"allDay","calendar" (its name),"color" ("#RRGGBB" or "")}`. Read live from EventKit for each snapshot; the Mac asks macOS to refetch its calendar accounts every 5 min. The phone merges them into Today with its own calendars, dropping a Mac event when a phone event has the same title (trimmed, any case) and starts within 2 min of it.
 - `focus`: `endsAt` is null when the timer isn't running or is paused. `remaining` is in seconds. The phone ignores `endsAt` (it is on the Mac's clock) and shows `remaining` minus the time since the snapshot arrived (its own monotonic clock), frozen when paused. It has no timer of its own: Start and Stop show after the next snapshot.
+- `near` (bool, absent = false): the Mac's "Lock when my phone leaves" is on, so the phone sends its Bluetooth code (see "Phone nearby").
+- **Silence during Mac focus** (phone, More › Your Mac, off by default): while the snapshot's focus is running, not paused, not a break and not yet run out on the phone's clock, the phone sets Do Not Disturb to priority only (`setInterruptionFilter(PRIORITY)`, needs Do Not Disturb access). It sets it back to all only if Deck turned it on and it is still on priority only. A Do Not Disturb that was already on, or that you changed during the session, is left alone until the next focus. Who owns it (`quietMine`) is kept in prefs, so it survives the app being killed. Checked after each snapshot, on a focus op from the phone, every 30 s from the link service, and on unlink.
 
 ## Mac behaviour
 - While linked and awake, it long-polls its queue: `GET …/mac?after=0&wait=50`, with a 1 s pause after every poll. The first poll, and the first after an error, uses `wait=0`, so the status is right at once. It keeps no cursor: it deletes what it read (`DELETE …?upto=<highest id read>`), and its list of seen message ids drops any repeat.
@@ -215,6 +217,22 @@ Test vectors (`K` = bytes 0…31, `c` = 32 bytes of `0x01`):
 - `s` = `3ab085d220f49e8e1045b5d53e95c09bd95157d3bbadce8e12f780f6eec28659`
 - `{"type":"hello"}`, seq 0, `p2m`, nonce = twelve `0x07` bytes: `BwcHBwcHBwcHBwcHsdgiKmSCLbDIA/AKnIsCWMV9cqhaMVmRxhrRc7QynONoRQbuojQ69A==`
 - `{"type":"ok"}`, seq 0, `m2p`, nonce = twelve `0x09` bytes: `CQkJCQkJCQkJCQkJru2Us541wuqpP9j4zEyzsrErVlc4IQc754QcIgrmEEf7/jerPA==`
+
+## Phone nearby (lock the Mac when the phone leaves)
+
+Off by default. Mac: Settings › Phone › "Lock when my phone leaves", with a distance (Close −70, Same room −80, Far −90 dBm). While it is on, the snapshot carries `"near": true` and the phone advertises over Bluetooth LE from its link service (needs BLUETOOTH_ADVERTISE; More › Your Mac explains it first).
+
+- `nk` = `HMAC-SHA256(K, "deck/near/v1")`, used only here. Window `w` = floor(unix ms / 600 000), so the code changes every 10 min.
+- Code = first 8 bytes of `HMAC-SHA256(nk, "deck/near/" || w as 8 bytes big-endian)`. It says nothing about `K`, and strangers can't predict the next one.
+- Advertisement: legacy, not connectable, no name: service data for UUID `5C2DE9E4-7BFE-4174-BAE9-D6004BFB13B8` = the code (26 bytes). The phone checks every 30 s and re-advertises when the window, Bluetooth or the setting changes.
+- The Mac scans with CoreBluetooth (all advertisements, repeats included) and accepts a code for `w − 1`, `w` or `w + 1`. A recorded code works for at most about 20 min, and replaying it can only keep the Mac unlocked, never unlock it.
+- Presence: the signal is smoothed (`s = 0.7 s + 0.3 rssi`, restarted after a 10 s gap). The phone counts as near while `s` ≥ the distance threshold. The Mac locks when the phone hasn't been near for 30 s, only if it was near at least once since the Mac was last unlocked (a phone left at home never locks you out). Paused while the screen is locked or asleep and while Bluetooth is off or not allowed; after a sleep the phone gets a fresh 30 s.
+- Lock: `SACLockScreenImmediate` from login.framework (what the menu bar's Lock Screen uses; no permission, works whatever "Require password" says). If it is missing, `pmset displaysleepnow`.
+- Mac Info.plist: `NSBluetoothAlwaysUsageDescription`.
+
+Test vectors (`K` = bytes 0…31):
+- `nk` = `cb390ed310f0dc465ae175f7b4fbaaf9eef38cc17ec51098abebf608931bc9ab`
+- code for `w` = 2944000: `202facd78d3743c0`; for 2944001: `05c1c204e6a2d080`
 
 ## Backups to the home server
 

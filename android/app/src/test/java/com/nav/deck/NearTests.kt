@@ -1,0 +1,53 @@
+package com.nav.deck
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NearTests {
+    private val k = ByteArray(32) { it.toByte() }
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+
+    @Test fun tokenVectorsFromDocs() {
+        assertEquals("cb390ed310f0dc465ae175f7b4fbaaf9eef38cc17ec51098abebf608931bc9ab", hex(Near.key(k)))
+        assertEquals("202facd78d3743c0", hex(Near.token(k, 2_944_000)))
+        assertEquals("05c1c204e6a2d080", hex(Near.token(k, 2_944_001)))
+        assertEquals(2_944_000L, Near.window(2_944_000L * 600_000 + 599_999))
+    }
+
+    private val ALL = 1
+    private val PRIORITY = 2
+    private val ALARMS = 4
+
+    @Test fun dndOnlyUndoesWhatDeckDid() {
+        // Focus starts with DND off: Deck turns it on and owns it; focus ends: back off.
+        assertEquals(PRIORITY to "on", Quiet.step(true, ALL, null))
+        assertEquals(null to "on", Quiet.step(true, PRIORITY, "on"))
+        assertEquals(ALL to null, Quiet.step(false, PRIORITY, "on"))
+        // DND already on (yours): left alone, and not turned off when focus ends.
+        assertEquals(null to "left", Quiet.step(true, PRIORITY, null))
+        assertEquals(null to null, Quiet.step(false, PRIORITY, "left"))
+        // You turned Deck's DND off mid-focus: it stays off for the rest of the session.
+        assertEquals(null to "left", Quiet.step(true, ALL, "on"))
+        assertEquals(null to "left", Quiet.step(true, ALL, "left"))
+        // You switched to another mode: yours now, kept when focus ends.
+        assertEquals(null to null, Quiet.step(false, ALARMS, "on"))
+        assertEquals(null to null, Quiet.step(false, ALL, null))
+    }
+
+    @Test fun focusingNeedsARunningFocusPhase() {
+        val f = Focus(running = true, paused = false, phase = "focus", remaining = 600, todayMinutes = 0, streak = 0, gotAt = 1_000)
+        assertTrue(Quiet.focusing(f, 2_000))
+        assertFalse(Quiet.focusing(f, 1_000 + 601_000)) // ran out with no snapshot since
+        assertFalse(Quiet.focusing(f.copy(paused = true), 2_000))
+        assertFalse(Quiet.focusing(f.copy(phase = "rest"), 2_000))
+        assertFalse(Quiet.focusing(f.copy(running = false), 2_000))
+        assertFalse(Quiet.focusing(null, 2_000))
+    }
+
+    @Test fun snapshotCarriesNear() {
+        assertTrue(Snapshot.parse("""{"at":1,"near":true}""").near)
+        assertFalse(Snapshot.parse("""{"at":1}""").near)
+    }
+}

@@ -37,6 +37,11 @@
     <!-- Find my phone: your Mac asks where this phone is; the answer goes only to your Mac. Background: the answer comes from Deck's connection service. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- Lock your Mac when you walk away (only while it's on in Deck on the Mac): a short changing code over Bluetooth. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <!-- Silence during Mac focus (only once you turn it on): Do Not Disturb on and off. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <queries>

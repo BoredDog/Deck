@@ -120,6 +120,8 @@ object LinkSync {
         synchronized(files) { for (f in dropped) File(c.filesDir, f).delete() }
         if (calendarAllowed(c)) scope.launch { CalendarStore(c.contentResolver).removeMoodle() }
         Alarms.plan(c, emptyList())
+        Near.stop(c)
+        Quiet.sync(c)
         problem = null
         changed()
         val app = c.applicationContext
@@ -200,6 +202,7 @@ object LinkSync {
         if (wait > 0) op.put("after", System.currentTimeMillis() + wait)
         synchronized(files) { write(c, "ops.json", JSONArray(Sync.enqueue(ops(c), op)).toString()) }
         changed()
+        if (op.optString("type").startsWith("focus.")) runCatching { Quiet.sync(c) }
         kick(c, wait)
     }
 
@@ -343,6 +346,7 @@ object LinkSync {
         if (snap != null) {
             main.post { arrivals++ }
             runCatching { Alarms.plan(c, snap.with(ops(c)).tasks) }
+            runCatching { Near.sync(c); Quiet.sync(c) }
             DeckWidget.update(c)
         }
         if (snap != null && calendarAllowed(c)) runCatching {

@@ -58,6 +58,8 @@ class LinkService : Service() {
         if (loop == null) {
             runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback) }
             loop = scope.launch { poll() }
+            // The Bluetooth code changes every 10 min, and a focus that ran out while no snapshot came ends Do Not Disturb.
+            scope.launch { while (isActive) { runCatching { Near.sync(this@LinkService); Quiet.sync(this@LinkService) }; delay(30_000) } }
             Phone.watchTexts(this)
         }
         return START_STICKY
@@ -92,6 +94,7 @@ class LinkService : Service() {
     override fun onDestroy() {
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback) }
         Phone.unwatchTexts(this)
+        Near.stop(this)
         Status.link = null
         Status.refresh(this)
         scope.cancel()

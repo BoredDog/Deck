@@ -201,6 +201,8 @@ data class Media(val title: String, val artist: String, val app: String, val pla
 data class Snapshot(
     val at: Long, val mac: String, val tasks: List<Task>, val deadlines: List<Deadline>, val inbox: List<String>, val focus: Focus,
     val media: Media? = null, val events: List<Happening> = emptyList(), val applied: Set<String> = emptySet(),
+    /** The Mac's "Lock when my phone leaves" is on: send the Bluetooth code (Near). */
+    val near: Boolean = false,
 ) {
     companion object {
         val EMPTY = Snapshot(0, "", emptyList(), emptyList(), emptyList(), Focus(false, false, "focus", 0, 0, 0))
@@ -232,6 +234,7 @@ data class Snapshot(
                         it.optBoolean("allDay"), it.str("calendar"), color(it.str("color")))
                 },
                 applied = Sync.ids(o),
+                near = o.optBoolean("near"),
             )
         }
 
