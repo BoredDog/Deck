@@ -37,6 +37,9 @@ class DropTests {
         val p = DropCrypto.PIECE.toLong()
         assertEquals(1, DropCrypto.pieces(0))
         assertEquals(28, DropCrypto.sealedSize(0))
+        // The server's MAX_TRANSFER counts the sealed size: just under 16 GiB of file fits, 16 GiB doesn't.
+        assertTrue(DropCrypto.relayable((16L shl 30) - (1L shl 20)))
+        assertFalse(DropCrypto.relayable(16L shl 30))
         assertEquals(p + 28, DropCrypto.sealedSize(p))
         assertEquals(p + 1 + 56, DropCrypto.sealedSize(p + 1))
         assertEquals(5, DropCrypto.plainLength(1, p + 5))

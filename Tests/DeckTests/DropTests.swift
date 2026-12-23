@@ -32,6 +32,9 @@ final class DropTests: XCTestCase {
         let p = Int64(DropCrypto.piece)
         XCTAssertEqual(DropCrypto.pieces(0), 1, "an empty file is one empty piece")
         XCTAssertEqual(DropCrypto.sealedSize(0), 28)
+        // The server's MAX_TRANSFER counts the sealed size: just under 16 GiB of file fits, 16 GiB doesn't.
+        XCTAssertTrue(DropCrypto.sealedSize((16 << 30) - (1 << 20)) <= DropCrypto.relayMax)
+        XCTAssertFalse(DropCrypto.sealedSize(16 << 30) <= DropCrypto.relayMax)
         XCTAssertEqual(DropCrypto.sealedSize(p), p + 28)
         XCTAssertEqual(DropCrypto.sealedSize(p + 1), p + 1 + 56)
         XCTAssertEqual(DropCrypto.plainLength(1, size: p + 5), 5)

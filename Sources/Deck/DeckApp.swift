@@ -81,6 +81,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The Nothing look became the default: switch once, then leave any later choice alone.
         let d = UserDefaults.standard
         if !d.bool(forKey: "nothingLookApplied") { d.set(Accent.standardID, forKey: "theme"); d.set(true, forKey: "nothingLookApplied") }
+        // Files dropped on the menu bar icon go to the phone; its window exists only once SwiftUI has made the icon.
+        Task { @MainActor in try? await Task.sleep(for: .seconds(2)); StatusDrop.shared.install() }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { StatusDrop.shared.install() }
+        }
         // A plain "kill" or logout's SIGTERM quits like ⌘Q, so cleanup (unblock sites, reset fans, stop helpers) still runs.
         signal(SIGTERM, SIG_IGN)
         termSignal = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)

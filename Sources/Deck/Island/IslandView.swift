@@ -206,6 +206,9 @@ private struct IslandCard: View {
                         Text(l.title).font(F.ui(13, medium: true)).lineLimit(1)
                         if !l.text.isEmpty { Text(l.text).font(F.label).foregroundStyle(C.text2).lineLimit(1) }
                         if let p = l.progress { Bar4(value: p) }
+                        if l.key.hasPrefix("drop:") {
+                            Button("Cancel") { Drop.shared.cancel(String(l.key.dropFirst(5))) }.buttonStyle(.pill)
+                        }
                     }
                 case let .download(name, progress):
                     VStack(alignment: .leading, spacing: 8) {

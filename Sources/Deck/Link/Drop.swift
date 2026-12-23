@@ -13,6 +13,8 @@ enum DropCrypto {
     /// Relay sends bigger than this are asked about first.
     static let askAbove: Int64 = 50 << 20
     static let maxSize: Int64 = 1 << 40
+    /// The home server takes transfers up to 16 GiB sealed; bigger files go only over the same Wi-Fi.
+    static let relayMax: Int64 = 16 << 30
 
     /// HMAC-SHA256(K, "deck/drop/v1"): used only to seal relayed files.
     static func key(_ linkKey: Data) -> SymmetricKey {
@@ -80,6 +82,8 @@ enum DropCrypto {
     var landing: Landing?
     var offer: String?
     var reading: FileHandle?
+    /// Cancelled here mid-file: chunks still on their way are ignored until the phone hears `cancel` and closes.
+    var stopped = false
     init(send: @escaping ([String: Any], (@MainActor () -> Void)?) -> Void) { self.send = send }
 }
 
@@ -95,6 +99,16 @@ enum DropCrypto {
     private struct Offer { let url: URL, name: String, size: Int64; var state = State.waiting; var timer: Task<Void, Never>? }
     private var offers: [String: Offer] = [:]
     private var shownAt: [String: Date] = [:]
+    /// What Cancel does for each transfer in progress, by its Island id; replaced as a transfer changes how it goes.
+    private var cancels: [String: () -> Void] = [:]
+
+    /// The Island's Cancel. The phone is told when it is part of it; a relayed copy is deleted from the server.
+    func cancel(_ id: String) {
+        guard let stop = cancels.removeValue(forKey: id) else { return }
+        stop()
+        end(id)
+        Companion.shared.status = "Cancelled"
+    }
 
     // MARK: Mac → phone
 
@@ -108,6 +122,7 @@ enum DropCrypto {
             let id = UUID().uuidString.lowercased(), name = url.lastPathComponent
             offers[id] = Offer(url: url, name: name, size: Int64(size))
             show(id, name, sending: true, done: 0, of: Int64(size))
+            cancelWaiting(id)
             said = "Sending \(name)"
             Task {
                 guard await MailboxClient.shared.send("drop.offer", ["offer": id, "name": name, "size": size]) else {
@@ -118,6 +133,11 @@ enum DropCrypto {
             }
         }
         return said
+    }
+
+    /// Offered, not moving yet: forget it. A later fetch from the phone is answered `gone`.
+    private func cancelWaiting(_ id: String) {
+        cancels[id] = { [self] in offers[id]?.timer?.cancel(); offers[id] = nil }
     }
 
     /// No fetch within 20 s (the phone is away, asleep or off): it goes through the server.
@@ -136,19 +156,26 @@ enum DropCrypto {
         offers[id] = o
         defer { offers[id] = nil }
         guard let key = LinkKey.load(), let server = MailboxClient.shared.server else { return fail(id, "Couldn't send \(o.name)", "Link a phone first") }
+        guard DropCrypto.sealedSize(o.size) <= DropCrypto.relayMax else {
+            return fail(id, "Couldn't send \(o.name)", "Over 16 GB: it goes only when your phone is on this Wi-Fi")
+        }
         if o.size > DropCrypto.askAbove, !Self.ask(o.name, o.size) { return end(id) }
-        var tid: String?
-        do {
-            tid = try await DropRelay.upload(o.url, size: o.size, key: DropCrypto.key(key), server: server) { done in
+        let job = Task {
+            try await DropRelay.upload(o.url, size: o.size, key: DropCrypto.key(key), server: server) { done in
                 self.show(id, o.name, sending: true, done: done, of: o.size)
             }
+        }
+        cancels[id] = { job.cancel() }
+        var tid: String?
+        do {
+            tid = try await job.value
             guard let tid, await MailboxClient.shared.send("share.file", ["transferId": tid, "name": o.name, "size": o.size]) else {
                 throw URLError(.cannotConnectToHost)
             }
             sent(id, o.name)
         } catch {
             if let tid { await DropRelay.delete(tid, server) }
-            fail(id, "Couldn't send \(o.name)", DropRelay.text(error))
+            if !job.isCancelled { fail(id, "Couldn't send \(o.name)", DropRelay.text(error)) }
         }
     }
 
@@ -186,16 +213,20 @@ enum DropCrypto {
             return fail("in-" + tid, "Couldn't get \(name)", error is Landing.Failure ? "Not enough space on this Mac" : "Couldn't save it")
         }
         show(l.id, name, sending: false, done: 0, of: size)
-        do {
+        let job = Task {
             try await DropRelay.download(tid, size: size, key: DropCrypto.key(key), server: server) { data in
                 try l.write(data)
                 self.show(l.id, name, sending: false, done: l.got, of: size)
             }
+        }
+        cancels[l.id] = { job.cancel() }
+        do {
+            try await job.value
             // The server copy goes only once the file is safely in place, so a failed save can be fetched again.
             if await finish(l) { await DropRelay.delete(tid, server) }
         } catch {
             l.abort()
-            fail(l.id, "Couldn't get \(name)", DropRelay.text(error))
+            if job.isCancelled { await DropRelay.delete(tid, server) } else { fail(l.id, "Couldn't get \(name)", DropRelay.text(error)) }
         }
     }
 
@@ -207,14 +238,21 @@ enum DropCrypto {
         case "file":   // the phone sends one
             guard p.landing == nil, p.offer == nil, let size = (m["size"] as? NSNumber)?.int64Value, (0...DropCrypto.maxSize).contains(size)
             else { return false }
-            guard let l = try? Landing(name: DropCrypto.name(m["name"]), size: size, scan: m["kind"] as? String == "scan") else {
-                p.send(["type": "cancel"], nil)
+            let l: Landing
+            do { l = try Landing(name: DropCrypto.name(m["name"]), size: size, scan: m["kind"] as? String == "scan") } catch {
+                p.send(["type": "cancel", "reason": error is Landing.Failure ? "Not enough space on your Mac" : "Your Mac couldn't save it"], nil)
                 return false
             }
             p.landing = l
             show(l.id, l.name, sending: false, done: 0, of: size)
+            cancels[l.id] = {
+                p.send(["type": "cancel", "reason": "Cancelled on your Mac"], nil)
+                l.abort()
+                (p.landing, p.stopped) = (nil, true)
+            }
             if size == 0 { complete(p) }
         case "chunk":
+            if p.stopped { return true }
             guard let l = p.landing, let s = m["data"] as? String, let d = Data(base64Encoded: s), !d.isEmpty, d.count <= DropCrypto.chunk,
                   l.got + Int64(d.count) <= l.size, (try? l.write(d)) != nil else { return false }
             show(l.id, l.name, sending: false, done: l.got, of: l.size)
@@ -229,6 +267,11 @@ enum DropCrypto {
             o.state = .pulling
             offers[id] = o
             (p.offer, p.reading) = (id, h)
+            cancels[id] = { [self] in
+                p.send(["type": "cancel", "reason": "Cancelled on your Mac"], nil)
+                try? p.reading?.close()
+                (p.offer, p.reading, offers[id]) = (nil, nil, nil)
+            }
             p.send(["type": "file", "name": o.name, "size": o.size], nil)
             pump(p, id: id, sent: 0)
         case "got":
@@ -264,6 +307,7 @@ enum DropCrypto {
     private func complete(_ p: DropPeer) {
         guard let l = p.landing else { return }
         p.landing = nil
+        cancels[l.id] = nil   // all here: too late to cancel
         p.send(["type": "got"], nil)
         Task { await finish(l) }
     }
@@ -277,6 +321,7 @@ enum DropCrypto {
         try? p.reading?.close()
         if let id = p.offer, offers[id]?.state == .pulling {
             offers[id]?.state = .waiting
+            cancelWaiting(id)
             wait(id)
         }
         (p.landing, p.offer, p.reading) = (nil, nil, nil)
@@ -333,6 +378,7 @@ enum DropCrypto {
 
     private func end(_ id: String) {
         shownAt[id] = nil
+        cancels[id] = nil
         Island.shared.endLive(key: "drop:" + id)
     }
 
@@ -392,10 +438,23 @@ enum DropRelay {
     /// Seals and uploads a file piece by piece; returns the transfer id. A lost piece is tried again (5 times at most),
     /// carrying on from where the server is.
     static func upload(_ url: URL, size: Int64, key: SymmetricKey, server: Link.Server, progress: @MainActor (Int64) -> Void) async throws -> String {
-        let total = DropCrypto.sealedSize(size), count = DropCrypto.pieces(size)
+        let total = DropCrypto.sealedSize(size)
         let (code, created) = try await call(server, "POST", "/v1/transfer?size=\(total)")
         guard code == 200, let tid = ((try? JSONSerialization.jsonObject(with: created)) as? [String: Any])?["id"] as? String,
               DropCrypto.validTransfer(tid) else { throw Failure.status(code) }
+        do {
+            try await send(url, size: size, key: key, server: server, tid: tid, progress: progress)
+            return tid
+        } catch {
+            // Cancelled or failed: the half-sent copy goes now, not in 24 h. Detached, as a cancelled task's requests fail.
+            Task.detached { await delete(tid, server) }
+            throw error
+        }
+    }
+
+    private static func send(_ url: URL, size: Int64, key: SymmetricKey, server: Link.Server, tid: String,
+                             progress: @MainActor (Int64) -> Void) async throws {
+        let total = DropCrypto.sealedSize(size), count = DropCrypto.pieces(size)
         let h = try FileHandle(forReadingFrom: url)
         defer { try? h.close() }
         var i: Int64 = 0, misses = 0
@@ -422,7 +481,6 @@ enum DropRelay {
             }
             await progress(min(i * Int64(DropCrypto.piece), size))
         }
-        return tid
     }
 
     /// Fetches and opens a relayed file piece by piece, handing each to `write`. The server sends at most 64 MiB per
@@ -456,5 +514,34 @@ enum DropRelay {
 
     static func delete(_ tid: String, _ server: Link.Server) async {
         _ = try? await call(server, "DELETE", "/v1/transfer/\(tid)")
+    }
+}
+
+/// Files dropped on Deck's menu bar icon go to the phone. A MenuBarExtra has no drop target of its own, so its status
+/// window takes the drag: AppKit hands a window's drag messages to its delegate. Only a window with no delegate is used.
+@MainActor final class StatusDrop: NSObject, NSWindowDelegate, NSDraggingDestination {
+    static let shared = StatusDrop()
+
+    /// Again whenever the screens change: macOS may make the status window anew.
+    func install() {
+        for w in NSApp.windows where w.className == "NSStatusBarWindow" && (w.delegate == nil || w.delegate === self) {
+            w.registerForDraggedTypes([.fileURL])
+            w.delegate = self
+        }
+    }
+
+    func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        MailboxClient.shared.linked && !files(sender).isEmpty ? .copy : []
+    }
+
+    func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = files(sender)
+        guard !urls.isEmpty else { return false }
+        Drop.shared.send(urls)
+        return true
+    }
+
+    private func files(_ s: NSDraggingInfo) -> [URL] {
+        s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 }

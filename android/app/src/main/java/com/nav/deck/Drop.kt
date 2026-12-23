@@ -19,6 +19,9 @@ object DropCrypto {
     /** Relay sends bigger than this are asked about first. */
     const val ASK_ABOVE = 50L shl 20
     const val MAX_SIZE = 1L shl 40
+    /** The home server takes transfers up to 16 GiB sealed; bigger files go only over the same Wi-Fi. */
+    const val RELAY_MAX = 16L shl 30
+    fun relayable(size: Long) = sealedSize(size) <= RELAY_MAX
     private val random = SecureRandom()
     private val transferId = Regex("[0-9a-f]{32}")
     private val offerId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

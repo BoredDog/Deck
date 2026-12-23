@@ -276,7 +276,10 @@ Files between the Mac and the phone, any size, both ways.
 **Which way a file goes.** On the same Wi-Fi it goes over the direct link; otherwise the sender seals it and the home server relays it.
 - **Phone → Mac:** the phone looks for its Mac on Bonjour (4 s). Found: it pushes the file over a direct-link connection. Not found, or the connection breaks: it relays it and posts `share.file`.
 - **Mac → phone:** the phone has no listener of its own, so the Mac posts `drop.offer` and the phone fetches the file over the direct link (looking for 6 s). If the phone can't, it posts `drop.relay`, and the Mac relays it and posts `share.file`. If no fetch starts within 20 s (the phone is off, asleep or away), the Mac relays it anyway; a late fetch then gets `gone`.
-- **Asking first:** before a relay send over 50 MB the sender asks once: "Send 1.2 GB through your home server?" The Mac asks with a dialog when it is about to relay. The phone's share sheet asks before it queues the file, when the file is over 50 MB and the Mac isn't found on this Wi-Fi in 3 s. A file over 50 MB that wasn't asked about (a scan, or a direct send that broke) is not relayed: it stops with "Your Mac isn't on this Wi-Fi."
+- **Asking first:** before a relay send over 50 MB the sender asks once: "Send 1.2 GB through your home server?" The Mac asks with a dialog when it is about to relay. The phone's share sheet asks before it queues the file, when the file is over 50 MB and the Mac isn't found on this Wi-Fi in 3 s. A scan is never asked about (it has its own Send button) and may always be relayed. A shared file over 50 MB that wasn't asked about (a direct send that broke) is not relayed: it stops with "Your Mac isn't on this Wi-Fi."
+- **Too big for the server:** the server takes at most 16 GiB sealed (`MAX_TRANSFER`), so a bigger file goes only over the direct link; both senders say so instead of trying.
+- **Cancel:** the phone's progress notification has Cancel; on the Mac, the open Island card does. Cancelling a relay upload deletes the half-sent transfer at once (so does an upload that fails); cancelling a relay download on the Mac deletes the server copy.
+- **Menu bar:** files dropped on Deck's menu bar icon are sent like files dropped on the Island.
 
 **On the direct link.** A file uses its own TCP connection to the same Bonjour service, with the same challenge, keys and sealed frames as the remote. Its first frame is `{"type":"hello","role":"drop"}`. The Mac answers `ok` and nothing else (no `state`), and a drop connection never replaces the remote's connection (or another drop one). A file on its own connection has its own TCP buffers, so trackpad and keyboard frames never wait behind file data.
 
@@ -287,7 +290,7 @@ Files between the Mac and the phone, any size, both ways.
 | `got` | receiver | none | All `size` bytes are in. Only now does the sender count it as sent. |
 | `get` | phone | `offer` | The phone fetches a `drop.offer`. The Mac answers `file` and the chunks, or `gone` when that offer is already going through the server or doesn't exist. |
 | `gone` | Mac | none | See `get`. |
-| `cancel` | either | none | Stop. The receiver deletes what it has. A Mac that gets `cancel` for an offer forgets it. |
+| `cancel` | either | `reason` (optional, plain text: "Cancelled on your Mac", "Not enough space on your Mac") | Stop. The receiver deletes what it has. A Mac that gets `cancel` for an offer forgets it. When the Mac cancels a file the phone is sending, it ignores the chunks still on their way; the phone checks for a waiting frame before each chunk, stops, shows the reason, and does not relay the file instead. A phone that gets `cancel` while fetching an offer stops without asking for `drop.relay`. |
 
 The sender sends the next chunk only once the last one has left, so a big file is never read into memory. When the connection drops before `got`, the receiver deletes the partial file (the Mac's sits under a hidden name until then, the phone's is a pending MediaStore item), and the sender relays it instead if it may (see Asking first).
 

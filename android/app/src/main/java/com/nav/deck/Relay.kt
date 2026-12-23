@@ -11,10 +11,6 @@ data class SmsRow(val id: Long, val thread: Long, val address: String, val at: L
 
 /** The companion messages' rules (docs/sync.md "Companion messages"). No Android calls here, so it runs in JVM tests. */
 object Relay {
-    /** 6 MB, not MiB: base64 makes it 8 MB, which still fits the mailbox's 8 MiB per message with the envelope. */
-    const val MAX_FILE = 6_000_000
-    const val TOO_BIG = "Too big to send (max 6 MB)"
-
     /** Offered at the top of "Choose apps" when installed. */
     val messengers = setOf(
         "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "org.thoughtcrime.securesms", "com.facebook.orca",
@@ -150,8 +146,6 @@ object Relay {
 
     /** Shared text that is just a web link is a `url`; anything else is `text`. Also what the phone agrees to open. */
     fun kind(text: String) = if (url.matches(text.trim())) "url" else "text"
-
-    fun tooBig(size: Long) = size > MAX_FILE
 
     /** A message from the Mac that waited in the mailbox over 5 minutes (the phone was offline) is too old to act on. */
     fun stale(at: Long, now: Long) = now - at > 5 * 60_000

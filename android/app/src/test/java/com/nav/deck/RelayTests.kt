@@ -125,11 +125,6 @@ class RelayTests {
     }
 
     @Test fun sizeLimitAndNames() {
-        assertFalse(Relay.tooBig(6_000_000))
-        assertTrue(Relay.tooBig(6_000_001))
-        assertFalse(Relay.tooBig(-1)) // size unknown: checked again after reading
-        // 6 MB as base64 plus the envelope still fits the mailbox's 8 MiB per message.
-        assertTrue(Relay.MAX_FILE / 3 * 4 + 64 * 1024 < 8 * 1024 * 1024)
         // A file from the Mac is named by the same rule as backups: no folders can sneak in.
         assertEquals("_.._etc_report.pdf", BackupPlan.segment("../../etc/report.pdf"))
         assertEquals("C:_x_a.txt", BackupPlan.segment("C:\\x\\a.txt"))

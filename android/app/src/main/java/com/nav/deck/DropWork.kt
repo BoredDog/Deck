@@ -66,9 +66,9 @@ object Drop {
         if (LinkSync.link(c) == null) return "Link your Mac in Deck first"
         val id = UUID.randomUUID().toString()
         f.copyTo(File(Backup.store(c), id))
-        // shortcut: a scan over 50 MB goes only over the same Wi-Fi (this screen has no question to ask); a share asks.
+        // Always allowed through the server: a scan is sent by its own button, so there's no share sheet question to ask.
         enqueue(c, JSONObject().put("id", id).put("dir", "out").put("file", id).put("name", name).put("size", f.length())
-            .put("kind", kind).put("relay", f.length() <= DropCrypto.ASK_ABOVE))
+            .put("kind", kind).put("relay", true))
         return "Sending to your Mac"
     }
 
@@ -132,6 +132,8 @@ object Drop {
 private class DropConn(private val s: Socket, private val input: DataInputStream, private val session: DirectSession) : Closeable {
     fun send(o: JSONObject) = s.getOutputStream().run { write(session.send(o)); flush() }
     fun receive(): JSONObject = session.receive(DirectLink.read(input, Direct.MAX_FRAME)) ?: throw IOException("bad frame")
+    /** A frame from the Mac is waiting (only `cancel` comes while this phone sends). */
+    fun pending() = input.available() > 0
     override fun close() { runCatching { s.close() } }
 }
 
@@ -202,12 +204,14 @@ class DropWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
 
     private suspend fun out(link: Link): Result {
         connect(link, 4000)?.use { conn ->
-            val ok = try { push(conn) } catch (e: CancellationException) { runCatching { conn.send(JSONObject().put("type", "cancel")) }; throw e } catch (e: Exception) { false }
-            if (ok) { done(); Drop.result(c, note + 1, "Sent to ${link.name}", name); return Result.success() }
+            val r = try { push(conn) } catch (e: CancellationException) { runCatching { conn.send(JSONObject().put("type", "cancel")) }; throw e } catch (e: Exception) { null }
+            if (r == "got") { done(); Drop.result(c, note + 1, "Sent to ${link.name}", name); return Result.success() }
+            // The Mac said no (cancelled there, or no space): not worth sending through the server instead.
+            if (r != null) { done(); Drop.result(c, note + 1, "Couldn't send $name", r); return Result.success() }
         }
-        if (!item.optBoolean("relay")) {
+        if (!item.optBoolean("relay") || !DropCrypto.relayable(size)) {
             done()
-            Drop.result(c, note + 1, "Couldn't send $name", "Your Mac isn't on this Wi-Fi.")
+            Drop.result(c, note + 1, "Couldn't send $name", if (item.optBoolean("relay")) "Over 16 GB, so it goes only on the same Wi-Fi as your Mac." else "Your Mac isn't on this Wi-Fi.")
             return Result.success()
         }
         val tid = upload(link)
@@ -217,8 +221,8 @@ class DropWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         return Result.success()
     }
 
-    /** The file over the direct link, chunk by chunk; true once the Mac says it has all of it. */
-    private fun push(conn: DropConn): Boolean {
+    /** The file over the direct link, chunk by chunk: "got" once the Mac has all of it, else why the Mac stopped it; null if it broke off. */
+    private fun push(conn: DropConn): String? {
         conn.send(JSONObject().put("type", "file").put("name", name).put("size", size).apply { item.optString("kind").takeIf { it == "scan" }?.let { put("kind", it) } })
         Backup.open(c, item).use { input ->
             val buf = ByteArray(DropCrypto.CHUNK)
@@ -226,14 +230,18 @@ class DropWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             while (sent < size) {
                 check()
                 val n = input.readNBytes(buf, 0, minOf(DropCrypto.CHUNK.toLong(), size - sent).toInt())
-                if (n <= 0) return false // shorter than it said
+                if (n <= 0) return null // shorter than it said
+                // The Mac's Cancel arrives while this sends; it ignores the chunks still on their way until this stops.
+                if (conn.pending()) conn.receive().let { if (it.optString("type") == "cancel") return stopped(it) }
                 conn.send(JSONObject().put("type", "chunk").put("data", Base64.getEncoder().encodeToString(buf.copyOf(n))))
                 sent += n
                 shown(sent)
             }
         }
-        while (true) when (conn.receive().optString("type")) { "got" -> return true; "cancel" -> return false }
+        while (true) conn.receive().let { when (it.optString("type")) { "got" -> return "got"; "cancel" -> return stopped(it) } }
     }
+
+    private fun stopped(m: JSONObject) = m.optString("reason").ifEmpty { "Your Mac stopped it" }
 
     /** Sealed piece by piece to the home server, carrying on from where it is after a retry. Returns the transfer id. */
     private fun upload(link: Link): String {
@@ -292,6 +300,7 @@ class DropWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                     while (got < total) {
                         check()
                         val m = it.receive()
+                        if (m.optString("type") == "cancel") throw Final(stopped(m))
                         if (m.optString("type") != "chunk") throw IOException("stopped")
                         val d = Base64.getDecoder().decode(m.optString("data"))
                         if (d.isEmpty() || d.size > DropCrypto.CHUNK || got + d.size > total) throw IOException("bad chunk")
@@ -306,6 +315,8 @@ class DropWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             } catch (e: CancellationException) {
                 runCatching { it.send(JSONObject().put("type", "cancel")) }
                 throw e
+            } catch (e: Final) {
+                throw e // cancelled on the Mac: not through the server either
             } catch (e: Exception) {
                 return relayInstead(offer)
             }
