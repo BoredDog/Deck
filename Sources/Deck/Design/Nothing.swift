@@ -1,7 +1,6 @@
 import SwiftUI
 
 // Nothing-style pieces, shared with the phone app's look: monochrome, dot-matrix numbers, small spaced capitals.
-// Piloted in the quick panel and the Phone and Fans tiles.
 
 /// The faint dot grid behind a header, as on the phone: 1 pt dots every 12 pt.
 struct DotGrid: View {

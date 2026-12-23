@@ -36,15 +36,17 @@ struct Accent: Identifiable, Equatable {
         Accent(id: "Midnight", surface: Color(hex: 0x0a1022), border: Color(hex: 0x18213d), soft: Color(hex: 0x8796c4), accent: Color(hex: 0x6f86d6), fill: Color(hex: 0x111a33)),
         Accent(id: "Moss", surface: Color(hex: 0x0f1309), border: Color(hex: 0x222b12), soft: Color(hex: 0x9aa874), accent: Color(hex: 0xa8c95a), fill: Color(hex: 0x171e0c)),
         Accent(id: "Graphite", surface: Color(hex: 0x151515), border: Color(hex: 0x2b2b2b), soft: Color(hex: 0xa3a3a3), accent: Color(hex: 0xd4d4d4), fill: Color(hex: 0x1e1e1e)),
-        // Nothing's look with lime in place of its red: monochrome, lime only on what's on or selected.
-        Accent(id: "Nothing", surface: Color(hex: 0x0c0c0c), border: Color(hex: 0x4d6317), soft: Color(hex: 0xc6ff3d), accent: Color(hex: 0xc6ff3d), fill: Color(hex: 0x182008)),
+        // Nothing's look with lime in place of its red: plain buttons are grey, lime only on what's on or selected.
+        Accent(id: "Nothing", surface: Color(hex: 0x111111), border: Color(hex: 0x333333), soft: Color(hex: 0xd9d9d9), accent: Color(hex: 0xc6ff3d), fill: Color(hex: 0x1a1a1a)),
         Accent(id: "Plum", surface: Color(hex: 0x140e1c), border: Color(hex: 0x2a1e38), soft: Color(hex: 0xae9bc8), accent: Color(hex: 0xb08cf5), fill: Color(hex: 0x1d1428)),
     ]
 
-    static func named(_ id: String) -> Accent { all.first { $0.id == id } ?? all[0] }
+    /// The default look. Not first in `all`: course colours are indexes into it.
+    static let standardID = "Nothing"
+    static func named(_ id: String) -> Accent { all.first { $0.id == id } ?? all.first { $0.id == standardID }! }
 }
 
-private struct AccentKey: EnvironmentKey { static let defaultValue = Accent.all[0] }
+private struct AccentKey: EnvironmentKey { static let defaultValue = Accent.named(Accent.standardID) }
 extension EnvironmentValues {
     var accent: Accent {
         get { self[AccentKey.self] }
@@ -52,12 +54,18 @@ extension EnvironmentValues {
     }
 }
 
-/// Inter / JetBrains Mono when installed, otherwise the system equivalents. Only weights 400 and 500.
+/// Nothing-style type, as on the phone: Space Grotesk for text, Doto (round dot matrix) for big numbers and titles,
+/// JetBrains Mono for small labels. All bundled in Deck.app/Contents/Resources/Fonts (ATSApplicationFontsPath);
+/// `swift test` has none of them, so each falls back to Inter or the system font. Only weights 400 and 500.
 enum F {
     private static let hasInter = NSFont(name: "Inter", size: 12) != nil
     private static let hasMono = NSFont(name: "JetBrains Mono", size: 12) != nil
+    private static let hasDoto = NSFontManager.shared.availableFontFamilies.contains("Doto")
+    private static let hasGrotesk = NSFontManager.shared.availableFontFamilies.contains("Space Grotesk")
+    private static let rond = 0x524F_4E44, wght = 0x7767_6874   // 'ROND', 'wght' axis tags
 
     static func ui(_ size: CGFloat, medium: Bool = false) -> Font {
+        if hasGrotesk { return variable("Space Grotesk", size, [wght: medium ? 500 : 400]) }
         let base: Font = hasInter ? .custom("Inter", size: size) : .system(size: size)
         return base.weight(medium ? .medium : .regular)
     }
@@ -66,15 +74,9 @@ enum F {
         hasMono ? .custom("JetBrains Mono", size: size) : .system(size: size, design: .monospaced)
     }
 
-    static let big = ui(32, medium: true)
+    static let big = dot(32)
     static let label = ui(12)
     static let body = ui(13)
-
-    // Nothing-style type, as on the phone: Doto (round dot matrix) for big numbers, Space Grotesk for text.
-    // Bundled in Deck.app/Contents/Resources/Fonts (ATSApplicationFontsPath); `swift test` has neither, so both fall back.
-    private static let hasDoto = NSFontManager.shared.availableFontFamilies.contains("Doto")
-    private static let hasGrotesk = NSFontManager.shared.availableFontFamilies.contains("Space Grotesk")
-    private static let rond = 0x524F_4E44, wght = 0x7767_6874   // 'ROND', 'wght' axis tags
 
     /// Variable fonts default to an instance we don't want (Space Grotesk to Light), so the axes are set explicitly.
     private static func variable(_ family: String, _ size: CGFloat, _ axes: [Int: Double]) -> Font {
@@ -84,9 +86,4 @@ enum F {
 
     /// Doto, bold with round dots; the regular UI font, medium, without it.
     static func dot(_ size: CGFloat) -> Font { hasDoto ? variable("Doto", size, [rond: 100, wght: 800]) : ui(size, medium: true) }
-
-    /// Space Grotesk 400/500; Inter or the system font without it.
-    static func text(_ size: CGFloat, medium: Bool = false) -> Font {
-        hasGrotesk ? variable("Space Grotesk", size, [wght: medium ? 500 : 400]) : ui(size, medium: medium)
-    }
 }

@@ -45,13 +45,13 @@ struct TileLabel: View {
     var onLime = false
     @Environment(\.accent) private var accent
     var body: some View {
-        Text(text).font(F.label).foregroundStyle(onLime ? C.onLime.opacity(0.7) : C.text2)
+        Text(text.uppercased()).font(F.mono(10)).tracking(1).foregroundStyle(onLime ? C.onLime.opacity(0.7) : C.text2)
     }
 }
 
 struct BigNumber: View {
     let text: String
-    var body: some View { Text(text).font(F.big).tracking(-0.8) }
+    var body: some View { Text(text).font(F.big) }
 }
 
 /// Thin 4px progress bar. Lime by default because progress is a win.
@@ -200,7 +200,7 @@ struct ScreenHeader: View {
     let subtitle: String
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(F.ui(22, medium: true)).foregroundStyle(C.text)
+            Text(title).font(F.dot(26)).foregroundStyle(C.text)
             Text(subtitle).font(F.body).foregroundStyle(C.text2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

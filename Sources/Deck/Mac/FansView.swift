@@ -48,7 +48,7 @@ struct FansTile: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 // Apple Silicon fans stop completely when the Mac is cool.
                 if fan.rpm < 1 {
-                    Text("Resting").font(F.big).tracking(-0.8)
+                    Text("Resting").font(F.big)
                     Text("the fan is off while your Mac is cool").font(F.label).foregroundStyle(C.text2)
                 } else {
                     Text("\(Int(fan.rpm.rounded()))").font(F.mono(32)).tracking(-0.8)

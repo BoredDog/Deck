@@ -340,7 +340,7 @@ struct PhonePanelTile: View {
                     }
                 }
                 if let line = latest {
-                    Text(line).font(F.text(12)).foregroundStyle(C.text2).lineLimit(1)
+                    Text(line).font(F.ui(12)).foregroundStyle(C.text2).lineLimit(1)
                 }
             } else {
                 HStack(spacing: 8) {

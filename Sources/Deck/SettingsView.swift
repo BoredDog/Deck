@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 struct SettingsView: View {
-    @AppStorage("theme") private var themeID = Accent.all[0].id
+    @AppStorage("theme") private var themeID = Accent.standardID
     @Environment(\.accent) private var accent
     @State private var confirmErase = false
     @State private var launchAtLogin = LoginItem.isOn

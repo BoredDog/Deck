@@ -3,16 +3,18 @@ import AppKit
 import ApplicationServices
 
 
-/// Spots a double tap of Option alone: two press-release cycles, the second press within `gap` of the first release.
-struct OptionTapDetector {
+/// Spots a double tap of the right Command key alone: two press-release cycles, the second press within `gap` of the
+/// first release. Not Option: Claude's quick entry already uses a double tap of Option.
+struct RightCommandTapDetector {
     var gap: TimeInterval = 0.35
-    private var down: TimeInterval?          // when Option went down, while it's held alone
+    private var down: TimeInterval?          // when right Command went down, while it's held alone
     private var lastRelease: TimeInterval?   // end of the first tap
 
     /// Feed every modifier change. Returns true when the second tap ends.
     mutating func flags(_ flags: NSEvent.ModifierFlags, at t: TimeInterval) -> Bool {
         let mods = flags.intersection([.shift, .control, .option, .command, .function])
-        if mods == .option, down == nil {
+        let side = flags.rawValue & 0x18   // NX_DEVICELCMDKEYMASK 0x08, NX_DEVICERCMDKEYMASK 0x10
+        if mods == .command, side == 0x10, down == nil {
             if let r = lastRelease, t - r > gap { lastRelease = nil }
             down = t
         } else if mods.isEmpty, let d = down {
@@ -33,10 +35,10 @@ struct OptionTapDetector {
 /// The three ways to open the quick panel, each switchable in Settings.
 @MainActor final class Triggers {
     static let shared = Triggers()
-    static let optionKey = "panelOptionTap", cornerKey = "panelCorner", shortcutKey = "panelShortcut"
+    static let tapKey = "panelOptionTap", cornerKey = "panelCorner", shortcutKey = "panelShortcut"
 
     private var monitors: [Any] = []
-    private var detector = OptionTapDetector()
+    private var detector = RightCommandTapDetector()
     private var cornerTask: Task<Void, Never>?   // alive from entering the corner until leaving it, so it fires once per visit
     private var shortcutInstalled = false
 
@@ -48,7 +50,7 @@ struct OptionTapDetector {
         monitors = []
         detector.cancel()
 
-        if on(Self.optionKey, default: true) {
+        if on(Self.tapKey, default: true) {
             add([.flagsChanged, .keyDown]) { e in
                 if e.type == .keyDown { Triggers.shared.detector.cancel(); return }
                 if Triggers.shared.detector.flags(e.modifierFlags, at: e.timestamp) { QuickPanel.shared.toggle() }
@@ -91,7 +93,7 @@ struct OptionTapDetector {
 
 /// The quick panel part of Settings.
 struct PanelSettingsSection: View {
-    @AppStorage(Triggers.optionKey) private var optionTap = true
+    @AppStorage(Triggers.tapKey) private var doubleTap = true
     @AppStorage(Triggers.cornerKey) private var corner = false
     @AppStorage(Triggers.shortcutKey) private var shortcut = true
     @State private var trusted = AXIsProcessTrusted()
@@ -101,13 +103,13 @@ struct PanelSettingsSection: View {
             TileLabel(text: "Quick panel")
             Text("Slides in from the right, over any app.").font(F.body).foregroundStyle(C.text2)
             Row {
-                Text("Double-tap Option").font(F.body)
+                Text("Double-tap right Command").font(F.body)
                 Spacer()
-                Toggle("", isOn: $optionTap).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                Toggle("", isOn: $doubleTap).labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
-            if optionTap && !trusted {
+            if doubleTap && !trusted {
                 HStack {
-                    Text("Deck needs Accessibility permission to notice the Option key.").font(F.label).foregroundStyle(C.text2)
+                    Text("Deck needs Accessibility permission to notice the Command key.").font(F.label).foregroundStyle(C.text2)
                     Spacer()
                     Button("Allow") { askAccessibility() }.buttonStyle(.pill)
                 }
@@ -128,7 +130,7 @@ struct PanelSettingsSection: View {
             PanelTileSwitches(key: PanelTile.quickPanelKey, tiles: PanelTile.quickPanel)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .onChange(of: optionTap) { Triggers.shared.start() }
+        .onChange(of: doubleTap) { Triggers.shared.start() }
         .onChange(of: corner) { Triggers.shared.start() }
         .onChange(of: shortcut) { Triggers.shared.start() }
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in

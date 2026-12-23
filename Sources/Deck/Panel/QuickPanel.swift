@@ -142,7 +142,7 @@ struct QuickPanelView: View {
         .background(C.bg)
         .overlay(alignment: .leading) { Rectangle().fill(C.border).frame(width: 0.5) }
         .foregroundStyle(C.text)
-        .environment(\.accent, Accent.named("Nothing")).tint(C.lime)   // the Nothing + lime pilot, whatever the app's theme
+        .environment(\.accent, Accent.named("Nothing")).tint(C.lime)   // always the Nothing look, whatever the app's theme
     }
 
     /// Same hand-off as Finder's right-click: the Files screen picks the files up.

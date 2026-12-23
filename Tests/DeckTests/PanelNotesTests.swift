@@ -35,34 +35,49 @@ import Textual
         XCTAssertTrue(PanelTile.quickPanel.contains(.phone) && PanelTile.quickPanel.contains(.fans))
     }
 
-    func testOptionDoubleTap() {
-        var d = OptionTapDetector()
+    func testRightCommandDoubleTap() {
+        let r = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x10)   // right Command
+        let l = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x08)   // left Command
+        let both = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x18)
+        var d = RightCommandTapDetector()
         // Two quick taps fire on the second release.
-        XCTAssertFalse(d.flags(.option, at: 0.00))
+        XCTAssertFalse(d.flags(r, at: 0.00))
         XCTAssertFalse(d.flags([], at: 0.08))
-        XCTAssertFalse(d.flags(.option, at: 0.20))
+        XCTAssertFalse(d.flags(r, at: 0.20))
         XCTAssertTrue(d.flags([], at: 0.28))
 
-        // Too slow between taps: no fire, the late tap counts as a new first tap.
-        d = OptionTapDetector()
+        // Left Command, or Option, doesn't count.
+        d = RightCommandTapDetector()
+        _ = d.flags(l, at: 0); _ = d.flags([], at: 0.1)
+        _ = d.flags(l, at: 0.2); XCTAssertFalse(d.flags([], at: 0.3))
+        d = RightCommandTapDetector()
         _ = d.flags(.option, at: 0); _ = d.flags([], at: 0.1)
-        _ = d.flags(.option, at: 0.6); XCTAssertFalse(d.flags([], at: 0.7))
-        _ = d.flags(.option, at: 0.8); XCTAssertTrue(d.flags([], at: 0.9))
-
-        // Another modifier or a key in between cancels.
-        d = OptionTapDetector()
-        _ = d.flags(.option, at: 0); _ = d.flags([], at: 0.1)
-        _ = d.flags([.option, .command], at: 0.15); _ = d.flags([], at: 0.2)
-        _ = d.flags(.option, at: 0.25); XCTAssertFalse(d.flags([], at: 0.3))
-        d = OptionTapDetector()
-        _ = d.flags(.option, at: 0); _ = d.flags([], at: 0.1)
-        d.cancel()
         _ = d.flags(.option, at: 0.2); XCTAssertFalse(d.flags([], at: 0.3))
 
-        // Holding Option is not a tap.
-        d = OptionTapDetector()
-        _ = d.flags(.option, at: 0); _ = d.flags([], at: 1.0)
-        _ = d.flags(.option, at: 1.1); XCTAssertFalse(d.flags([], at: 1.2))
+        // Too slow between taps: no fire, the late tap counts as a new first tap.
+        d = RightCommandTapDetector()
+        _ = d.flags(r, at: 0); _ = d.flags([], at: 0.1)
+        _ = d.flags(r, at: 0.6); XCTAssertFalse(d.flags([], at: 0.7))
+        _ = d.flags(r, at: 0.8); XCTAssertTrue(d.flags([], at: 0.9))
+
+        // Both Commands, another modifier, or a key in between cancels.
+        d = RightCommandTapDetector()
+        _ = d.flags(r, at: 0); _ = d.flags([], at: 0.1)
+        _ = d.flags(both, at: 0.15); _ = d.flags([], at: 0.2)
+        _ = d.flags(r, at: 0.25); XCTAssertFalse(d.flags([], at: 0.3))
+        d = RightCommandTapDetector()
+        _ = d.flags(r, at: 0); _ = d.flags([], at: 0.1)
+        _ = d.flags(NSEvent.ModifierFlags(rawValue: r.rawValue | NSEvent.ModifierFlags.shift.rawValue), at: 0.15); _ = d.flags([], at: 0.2)
+        _ = d.flags(r, at: 0.25); XCTAssertFalse(d.flags([], at: 0.3))
+        d = RightCommandTapDetector()
+        _ = d.flags(r, at: 0); _ = d.flags([], at: 0.1)
+        d.cancel()
+        _ = d.flags(r, at: 0.2); XCTAssertFalse(d.flags([], at: 0.3))
+
+        // Holding it is not a tap.
+        d = RightCommandTapDetector()
+        _ = d.flags(r, at: 0); _ = d.flags([], at: 1.0)
+        _ = d.flags(r, at: 1.1); XCTAssertFalse(d.flags([], at: 1.2))
     }
 
     /// Every image the Markdown parser hands to the renderer goes through the loader gate; web images never pass.

@@ -5,7 +5,7 @@ import ServiceManagement
 @main
 struct DeckApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @AppStorage("theme") private var themeID = Accent.all[0].id
+    @AppStorage("theme") private var themeID = Accent.standardID
 
     var body: some Scene {
         WindowGroup("Deck", id: "main") {
@@ -78,6 +78,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var termSignal: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The Nothing look became the default: switch once, then leave any later choice alone.
+        let d = UserDefaults.standard
+        if !d.bool(forKey: "nothingLookApplied") { d.set(Accent.standardID, forKey: "theme"); d.set(true, forKey: "nothingLookApplied") }
         // A plain "kill" or logout's SIGTERM quits like ⌘Q, so cleanup (unblock sites, reset fans, stop helpers) still runs.
         signal(SIGTERM, SIG_IGN)
         termSignal = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
