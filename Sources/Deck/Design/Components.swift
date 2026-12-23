@@ -51,7 +51,7 @@ struct TileLabel: View {
 
 struct BigNumber: View {
     let text: String
-    var body: some View { Text(text).font(F.big) }
+    var body: some View { F.dotText(text, F.bigSize) }
 }
 
 /// Thin 4px progress bar. Lime by default because progress is a win.

@@ -48,7 +48,7 @@ struct FansTile: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 // Apple Silicon fans stop completely when the Mac is cool.
                 if fan.rpm < 1 {
-                    Text("Resting").font(F.big)
+                    F.dotText("Resting", F.bigSize)
                     Text("the fan is off while your Mac is cool").font(F.label).foregroundStyle(C.text2)
                 } else {
                     Text("\(Int(fan.rpm.rounded()))").font(F.mono(32)).tracking(-0.8)
@@ -258,7 +258,7 @@ struct FansPanelTile: View {
                     CapsLabel(text: f.temperature("avg") != nil ? "CPU" : "Hottest", color: C.muted)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text((f.temperature("avg") ?? f.temperature("max")).map { "\(Int($0.rounded()))°" } ?? "–").font(F.dot(34)).monospacedDigit()
+                    F.dotText((f.temperature("avg") ?? f.temperature("max")).map { "\(Int($0.rounded()))°" } ?? "–", 34).monospacedDigit()
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 2) {
                         ForEach(f.fans) { fan in

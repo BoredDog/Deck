@@ -74,7 +74,7 @@ enum F {
         hasMono ? .custom("JetBrains Mono", size: size) : .system(size: size, design: .monospaced)
     }
 
-    static let big = dot(32)
+    static let bigSize: CGFloat = 32
     static let label = ui(12)
     static let body = ui(13)
 
@@ -86,4 +86,17 @@ enum F {
 
     /// Doto, bold with round dots; the regular UI font, medium, without it.
     static func dot(_ size: CGFloat) -> Font { hasDoto ? variable("Doto", size, [rond: 100, wght: 800]) : ui(size, medium: true) }
+
+    /// Digits and letters in Doto; symbols (%, °, –) in the text font, smaller: Doto's symbols blur at 3×5 dots.
+    static func dotText(_ s: String, _ size: CGFloat) -> Text {
+        var out = Text(verbatim: ""), run = "", dots = true
+        func flush() { if !run.isEmpty { out = out + Text(verbatim: run).font(dots ? dot(size) : ui(size * 0.62, medium: true)) }; run = "" }
+        for ch in s {
+            let d = ch.isLetter || ch.isNumber || ch == " " || ch == "." || ch == ":"
+            if d != dots { flush(); dots = d }
+            run.append(ch)
+        }
+        flush()
+        return out
+    }
 }

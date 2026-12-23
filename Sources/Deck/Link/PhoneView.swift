@@ -325,7 +325,7 @@ struct PhonePanelTile: View {
                     TimelineView(.everyMinute) { ctx in CapsLabel(text: link(now: ctx.date), color: C.muted) }
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(companion.phone.map { "\($0.battery)%" } ?? "–").font(F.dot(34)).monospacedDigit()
+                    F.dotText(companion.phone.map { "\($0.battery)%" } ?? "–", 34).monospacedDigit()
                     if companion.phone?.charging == true {
                         Image(systemName: "bolt.fill").font(.system(size: 11)).foregroundStyle(C.lime).accessibilityLabel("Charging")
                     }
