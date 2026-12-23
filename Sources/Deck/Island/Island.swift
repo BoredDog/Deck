@@ -131,6 +131,8 @@ enum IslandGeometry {
     }
 
     static let edge: CGFloat = 10, cardWidth: CGFloat = 360, cardPad: CGFloat = 14
+    /// One other app making sound, under the opened music card.
+    static let otherRow: CGFloat = 28
     /// An alert in the bar is at least this much wider than the pill it replaces, so it's plain to see that something
     /// came in (like the Dynamic Island), and at most `inlineMax` wide.
     static let grow: CGFloat = 40, inlineMax: CGFloat = 440
@@ -151,11 +153,11 @@ enum IslandGeometry {
 
     /// Collapsed pills stay ≤ 200 pt so long app menus keep their room. An alert sits in the bar `inline` wide
     /// (see `inlineWidth`) or, with no room in the bar, hangs below it.
-    static func size(activity: IslandActivity, alert: IslandAlert?, expanded: Bool, inline: CGFloat? = nil, card: CGFloat? = nil) -> CGSize {
+    static func size(activity: IslandActivity, alert: IslandAlert?, expanded: Bool, inline: CGFloat? = nil, card: CGFloat? = nil, rows: Int = 0) -> CGSize {
         if activity.ringing { return CGSize(width: 320, height: 44) }
         if expanded {
             if alert != nil { return CGSize(width: cardWidth, height: card ?? 84) }
-            if case .music = activity { return CGSize(width: 360, height: 168) }
+            if case .music = activity { return CGSize(width: 360, height: 168 + (rows > 0 ? 10 + CGFloat(rows) * otherRow : 0)) }
             if case .live = activity { return CGSize(width: 360, height: 96) }
             if case .call = activity { return CGSize(width: 340, height: 96) }
             return CGSize(width: 380, height: 132)
@@ -188,6 +190,9 @@ enum IslandGeometry {
     /// Width of an in-bar alert ("icon Sender: message"); nil = no room in the bar, so it hangs below.
     @Published private(set) var inline: CGFloat?
     @Published private(set) var card: CGFloat?
+    /// Opened on music: the other apps making sound (at most 3), each a row under the controls.
+    @Published private(set) var others: [Equalizer.App] = []
+    private var othersTask: Task<Void, Never>?
     /// Where the black shape is (or is heading), in screen points, top strip included: what hovering is checked against.
     private var shapeRect = CGRect.zero
 
@@ -335,6 +340,16 @@ enum IslandGeometry {
         hoverTask?.cancel()
         guard !expanded, alert != nil || activity != .idle else { return }
         expanded = true
+        if case .music = activity {
+            othersTask = Task {
+                while !Task.isCancelled {
+                    Equalizer.shared.refreshApps()
+                    let o = Array(Equalizer.shared.apps.filter { $0.id != NowPlaying.shared.bundleID }.prefix(3))
+                    if o != others { others = o; layout() }
+                    try? await Task.sleep(for: .seconds(3))
+                }
+            }
+        }
         layout()
     }
 
@@ -342,6 +357,8 @@ enum IslandGeometry {
         hoverTask?.cancel()
         guard expanded else { return }
         expanded = false
+        othersTask?.cancel()
+        others = []
         if let p = panel, p.allowKey { p.allowKey = false; p.resignKey() }
         if alert != nil { queue.advance(now: .now, force: true); showQueue() }   // an alert you opened is done
         update()
@@ -367,7 +384,7 @@ enum IslandGeometry {
         let gap = IslandGeometry.topGap(screen: screen.frame, visible: screen.visibleFrame)
         if topGap != gap { topGap = gap }
         guard show else { p.orderOut(nil); return }
-        shapeRect = IslandGeometry.frame(IslandGeometry.size(activity: activity, alert: alert, expanded: expanded, inline: inline, card: card),
+        shapeRect = IslandGeometry.frame(IslandGeometry.size(activity: activity, alert: alert, expanded: expanded, inline: inline, card: card, rows: others.count),
                                          screen: screen.frame, visible: screen.visibleFrame)
         let host = IslandGeometry.window(screen: screen.frame, visible: screen.visibleFrame)
         if p.frame != host { p.setFrame(host, display: true) }

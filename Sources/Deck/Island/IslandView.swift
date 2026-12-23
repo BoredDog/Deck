@@ -9,7 +9,8 @@ struct IslandView: View {
     @State private var dropping = false
 
     var body: some View {
-        let size = IslandGeometry.size(activity: island.activity, alert: island.alert, expanded: island.expanded, inline: island.inline, card: island.card)
+        let size = IslandGeometry.size(activity: island.activity, alert: island.alert, expanded: island.expanded, inline: island.inline, card: island.card,
+                                       rows: island.others.count)
         let shape = RoundedRectangle(cornerRadius: min(22, size.height / 2), style: .continuous)
         VStack(spacing: 0) {
             if island.shown {
@@ -47,7 +48,7 @@ struct IslandView: View {
             // An alert over music: the music goes at once, the alert fades in as the pill finishes growing, and back.
             AlertMorph(island: island, alert: a, expanded: island.expanded).transition(.late)
         } else if island.alert == nil, case let .music(title, artist, playing) = island.activity {
-            MusicMorph(title: title, artist: artist, playing: playing, expanded: island.expanded).transition(.late)
+            MusicMorph(title: title, artist: artist, playing: playing, expanded: island.expanded, others: island.others).transition(.late)
         } else if island.expanded {
             IslandCard(island: island).padding(IslandGeometry.cardPad).transition(.blurReplace)
         } else if let a = island.alert {
@@ -387,6 +388,7 @@ private struct CallView: View {
 /// Music: the pill's artwork grows and its title slides over as the shape opens; the controls fade in underneath.
 private struct MusicMorph: View {
     let title: String, artist: String, playing: Bool, expanded: Bool
+    var others: [Equalizer.App] = []
     @State private var volume: Double = 50
 
     var body: some View {
@@ -396,6 +398,10 @@ private struct MusicMorph: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Marquee(text: title, size: 12).frame(height: 15).opacity(playing || expanded ? 1 : 0.6)
                     if expanded { Text(artist).font(F.label).foregroundStyle(C.text2).lineLimit(1).transition(.late) }
+                }
+                if expanded, let id = NowPlaying.shared.bundleID {
+                    Spacer(minLength: 0)
+                    AppButton(icon: "arrow.up.forward.app", label: "Show where it's playing") { MediaApps.show(id) }.transition(.late)
                 }
                 if !expanded {
                     Group {
@@ -427,6 +433,22 @@ private struct MusicMorph: View {
                         Slider(value: Binding(get: { volume }, set: { volume = $0; SystemVolume.set(Int($0)) }), in: 0...100)
                             .controlSize(.mini).tint(C.lime).accessibilityLabel("Volume")
                         Image(systemName: "speaker.wave.3.fill").font(.system(size: 9)).foregroundStyle(C.text2)
+                    }
+                    if !others.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(others) { a in
+                                HStack(spacing: 8) {
+                                    if let icon = a.icon { Image(nsImage: icon).resizable().frame(width: 14, height: 14) }
+                                    Text(a.name).font(F.label).foregroundStyle(C.text).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    AppButton(icon: "playpause.fill", label: "Play or pause \(a.name)", enabled: MediaApps.canPlayPause(a.id)) {
+                                        MediaApps.playPause(a.id)
+                                    }
+                                    AppButton(icon: "arrow.up.forward.app", label: "Show \(a.name)") { MediaApps.show(a.id) }
+                                }
+                                .frame(height: IslandGeometry.otherRow)
+                            }
+                        }
                     }
                 }
                 .transition(.late)

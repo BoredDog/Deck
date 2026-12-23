@@ -77,6 +77,11 @@ import XCTest
         let left = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
         XCTAssertEqual(IslandGeometry.frame(CGSize(width: 100, height: 20), screen: left, visible: CGRect(x: -1920, y: 0, width: 1920, height: 1056)).midX, -960)
         XCTAssertLessThanOrEqual(IslandGeometry.size(activity: .music(title: "x", artist: ""), alert: nil, expanded: false).width, 200)
+        // Opened music grows a row per other app making sound; closed, it doesn't.
+        let music = IslandActivity.music(title: "x", artist: "")
+        XCTAssertEqual(IslandGeometry.size(activity: music, alert: nil, expanded: true).height, 168)
+        XCTAssertEqual(IslandGeometry.size(activity: music, alert: nil, expanded: true, rows: 2).height, 168 + 10 + 2 * IslandGeometry.otherRow)
+        XCTAssertEqual(IslandGeometry.size(activity: music, alert: nil, expanded: false, rows: 2), IslandGeometry.size(activity: music, alert: nil, expanded: false))
         let alert = IslandAlert(kind: .text, title: "Sam", body: "hi")
         XCTAssertEqual(IslandGeometry.size(activity: .idle, alert: alert, expanded: false, inline: 80), CGSize(width: 80, height: IslandGeometry.pill), "in the bar, not below it")
         XCTAssertEqual(IslandGeometry.size(activity: .idle, alert: alert, expanded: false, inline: nil).height, 44, "no room: hangs below")

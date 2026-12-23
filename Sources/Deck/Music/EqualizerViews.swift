@@ -189,7 +189,7 @@ struct AppVolumes: View {
 }
 
 /// A small icon button in an app's row.
-private struct AppButton: View {
+struct AppButton: View {
     let icon: String
     let label: String
     var enabled = true
