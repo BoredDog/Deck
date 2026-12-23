@@ -40,7 +40,7 @@ Everyday conversions use tools already built into macOS. For everything else, De
 
 ### Menu bar and quick panel
 
-Click the D in the menu bar for a compact panel, or open the quick panel from anywhere by double-tapping the **right Command** key, moving the pointer into the top-right corner, or pressing **⌃⌥Space**. Both can show the focus timer, your next event, the current download, what's playing (tap it to see every app making sound, with its own volume), the equalizer, a quick note, clipboard history and Keep awake. Choose which tiles appear in Settings.
+Click the D in the menu bar for a compact panel, or open the quick panel from anywhere by double-tapping the **right Command** key, moving the pointer into the top-right corner, or pressing **⌃⌥Space**. Both can show the focus timer, your next event, the current download, what's playing (tap it to see every app making sound, with its own volume, play/pause, and Show, which brings the app forward and, in Firefox, Chrome or Safari, switches to the tab that is playing), the equalizer, a quick note, clipboard history and Keep awake. Choose which tiles appear in Settings.
 
 ### Also included
 

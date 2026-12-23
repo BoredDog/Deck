@@ -11,6 +11,8 @@ import Combine
     @Published var title: String?
     @Published var artist: String?
     @Published var app: String?
+    /// The now-playing app's bundle id: play/pause through MediaRemote reaches only this one.
+    @Published var bundleID: String?
     @Published var isPlaying = false
     @Published var artwork: NSImage?
     @Published var blocked = false   // the user said no to Automation for this app
@@ -112,6 +114,7 @@ import Combine
         title = t.title
         artist = t.artist
         isPlaying = t.playing
+        bundleID = t.bundleID
         app = t.bundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
             .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") }
         artwork = t.artwork.flatMap(NSImage.init(data:))
@@ -167,6 +170,7 @@ import Combine
                 guard let (p, parts) = best, parts.count >= 3 else { self.clear(); self.app = scriptable.first.map(Self.name); return }
                 self.blocked = false
                 self.player = p
+                self.bundleID = p.rawValue
                 self.app = Self.name(p)
                 self.isPlaying = parts[0] == "playing"
                 self.title = parts[1].isEmpty ? nil : parts[1]
@@ -192,7 +196,7 @@ import Combine
     }
 
     private func clear() {
-        player = nil; app = nil; title = nil; artist = nil; artwork = nil; isPlaying = false
+        player = nil; app = nil; bundleID = nil; title = nil; artist = nil; artwork = nil; isPlaying = false
     }
 
     private func command(spotify cmd: String, yt: String, key: Int32) {
@@ -240,7 +244,7 @@ import Combine
 
     /// Runs AppleScript in osascript (NSAppleScript isn't safe off the main thread). Returns "denied" when the user
     /// turned off Automation for Deck. Call off the main thread: it waits for the script.
-    nonisolated private static func script(_ source: String) -> String? {
+    nonisolated static func script(_ source: String) -> String? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         p.arguments = ["-e", source]

@@ -143,6 +143,7 @@ struct WrapLayout: Layout {
 /// Every app making sound right now, each with its own volume. Refreshes while on screen.
 struct AppVolumes: View {
     @ObservedObject var eq: Equalizer
+    @ObservedObject private var music = NowPlaying.shared
     @Environment(\.accent) private var accent
 
     var body: some View {
@@ -153,11 +154,20 @@ struct AppVolumes: View {
             ForEach(eq.apps) { app in
                 Row(divider: app != eq.apps.last) {
                     if let icon = app.icon { Image(nsImage: icon).resizable().frame(width: 16, height: 16) }
-                    Text(app.name).font(F.body).lineLimit(1).frame(width: 96, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(app.name).font(F.body).lineLimit(1)
+                        if music.bundleID == app.id, let t = music.title { Text(t).font(F.label).foregroundStyle(C.text2).lineLimit(1) }
+                    }
+                    .frame(width: 96, alignment: .leading)
                     Slider(value: Binding(get: { eq.volume(app) }, set: { eq.setVolume(app, ($0 * 20).rounded() / 20) }), in: 0...1)
                         .tint(accent.accent).controlSize(.small).accessibilityLabel("\(app.name) volume")
                         .disabled(!eq.on)
                     Text("\(Int(eq.volume(app) * 100))%").font(F.mono(11)).foregroundStyle(C.text2).frame(width: 36, alignment: .trailing)
+                    let now = music.bundleID == app.id
+                    AppButton(icon: now ? (music.isPlaying ? "pause.fill" : "play.fill") : "playpause.fill",
+                              label: now && music.isPlaying ? "Pause \(app.name)" : "Play or pause \(app.name)",
+                              enabled: MediaApps.canPlayPause(app.id)) { MediaApps.playPause(app.id) }
+                    AppButton(icon: "arrow.up.forward.app", label: "Show \(app.name)") { MediaApps.show(app.id) }
                 }
             }
             if !eq.on && !eq.apps.isEmpty {
@@ -175,6 +185,20 @@ struct AppVolumes: View {
                 try? await Task.sleep(for: .seconds(4))
             }
         }
+    }
+}
+
+/// A small icon button in an app's row.
+private struct AppButton: View {
+    let icon: String
+    let label: String
+    var enabled = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Image(systemName: icon).font(.system(size: 11, weight: .medium)).frame(width: 22, height: 22) }
+            .buttonStyle(.plain).foregroundStyle(enabled ? C.text : C.muted).disabled(!enabled)
+            .help(label).accessibilityLabel(label)
     }
 }
 

@@ -99,4 +99,13 @@ final class EqualizerTests: XCTestCase {
         XCTAssertGreaterThan(chain.heard, 0, "Nothing heard: play something and grant audio capture")
         XCTAssertLessThan(peaks[-12]!.1, peaks[-12]!.0 * 0.5, "-12 dB everywhere should at least halve the output")
     }
+
+    /// A page title goes into AppleScript as a string: quotes and backslashes can't end it early.
+    func testTabTitleQuotingAndPlayingMarks() {
+        XCTAssertEqual(MediaApps.quoted(#"He said "hi" \ bye"#), #""He said \"hi\" \\ bye""#)
+        XCTAssertTrue(MediaApps.playing("Lofi beats - YouTube - Audio playing"))      // Chrome
+        XCTAssertTrue(MediaApps.playing("Lofi beats — YouTube PLAYING"))             // Firefox's second line
+        XCTAssertTrue(MediaApps.playing("Lofi beats Mute this tab"))                 // Safari's button
+        XCTAssertFalse(MediaApps.playing("Inbox (3) - Gmail"))
+    }
 }

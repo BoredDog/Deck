@@ -48,6 +48,7 @@ import Accelerate
     private var chainApps: [App] = []      // apps with their own tap, in tap order
     private var chainOutput: String?       // UID of the speakers the chain plays on
     private var pendingCheck: Task<Void, Never>?
+    private var lastHeard: [String: Date] = [:]   // app id → when it last made sound
     private var watchdog: Timer?
     private var lastCounts = (callbacks: 0, heard: 0)
     private var stuckSeconds = 0              // seconds an app played while Deck heard nothing
@@ -103,12 +104,22 @@ import Accelerate
             entry.playing = entry.playing || playing
             found[id] = entry
         }
-        apps = found.filter { $0.value.playing || volumes[$0.key] != nil }
+        // Kept for 10 minutes after going quiet, so something paused here can be played again (or found).
+        let now = Date()
+        for (id, e) in found where e.playing { lastHeard[id] = now }
+        lastHeard = lastHeard.filter { now.timeIntervalSince($0.value) < 600 }
+        var list = found.filter { $0.value.playing || volumes[$0.key] != nil || lastHeard[$0.key] != nil }
             .map { App(id: $0.key, name: $0.value.name, icon: $0.value.icon, objects: $0.value.objects) }
-            .sorted { $0.name < $1.name }
+        // Paused, some apps close their audio altogether: still listed (with no sound to tap) while they run.
+        for id in lastHeard.keys where found[id] == nil {
+            if let r = NSRunningApplication.runningApplications(withBundleIdentifier: id).first, let name = r.localizedName {
+                list.append(App(id: id, name: name, icon: r.icon, objects: []))
+            }
+        }
+        apps = list.sorted { $0.name < $1.name }
         // A turned-down app started playing, or started a new helper process (a new browser tab): give it its tap.
         let untapped = apps.contains { a in
-            volumes[a.id] != nil && !(chainApps.first { $0.id == a.id }.map { Set(a.objects).isSubset(of: $0.objects) } ?? false)
+            volumes[a.id] != nil && !a.objects.isEmpty && !(chainApps.first { $0.id == a.id }.map { Set(a.objects).isSubset(of: $0.objects) } ?? false)
         }
         if on && untapped { restart() }
     }
@@ -116,7 +127,7 @@ import Accelerate
     func start() {
         refreshApps()
         let output = Self.defaultOutput()
-        let chosen = apps.filter { volumes[$0.id] != nil }
+        let chosen = apps.filter { volumes[$0.id] != nil && !$0.objects.isEmpty }   // a quiet app has nothing to tap
         do {
             guard let output, let uid = Self.uid(output) else { throw CAError(status: -1) }
             let c = try TapChain(outputUID: uid, apps: chosen.map(\.objects))
