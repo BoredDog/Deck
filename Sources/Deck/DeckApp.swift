@@ -103,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Clipboard.shared.start()
             Tidy.shared.startIfOn()
             Triggers.shared.start()
+            MacMic.start()
             PanelTile.addNewTiles()
             Weather.shared.startIfOn()
             ScreenTime.shared.startIfOn()

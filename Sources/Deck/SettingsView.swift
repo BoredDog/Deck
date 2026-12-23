@@ -74,6 +74,9 @@ struct SettingsView: View {
                 IslandSettings()
                 NotesSettingsSection()
 
+                section("Sound")
+                MacMicSetting()
+
                 section("Phone")
                 PhoneSettings()
                 CallsSettings()
