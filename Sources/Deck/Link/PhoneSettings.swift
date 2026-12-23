@@ -45,6 +45,7 @@ struct PhoneSettings: View {
                 if let problem = client.problem { Text(problem).font(F.label).foregroundStyle(C.warn) }
                 RemoteStatus()
                 NearLock()
+                LookSetting()
                 ScanFolder()
             } else {
                 Text("Use Deck on your phone with your Mac's tasks, notes, focus and deadlines. Everything is encrypted on your devices; the server only sees scrambled bytes.")

@@ -71,6 +71,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NSLocalNetworkUsageDescription</key><string>Your phone finds this Mac on your Wi-Fi to use it as a remote. Only your linked phone can connect.</string>
   <key>NSBluetoothAlwaysUsageDescription</key><string>Your phone connects to this Mac over Bluetooth, so you can answer its calls here and the Mac can lock when you walk away. Nothing is recorded.</string>
+  <key>NSCameraUsageDescription</key><string>Your linked phone can take one photo with this Mac's camera, to see who is at it. It goes only to your phone.</string>
   <key>NSBonjourServices</key><array><string>_deckdrop._tcp</string></array>
   <key>NSServices</key>
   <array>

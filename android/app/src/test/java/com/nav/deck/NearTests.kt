@@ -66,4 +66,14 @@ class NearTests {
         assertTrue(Snapshot.parse("""{"at":1,"near":true}""").near)
         assertFalse(Snapshot.parse("""{"at":1}""").near)
     }
+
+    @Test fun lockAndLookFromAnywhere() {
+        assertTrue(Snapshot.parse("""{"at":1,"locked":true}""").locked)
+        assertFalse(Snapshot.parse("""{"at":1}""").locked)
+        val lock = Sync.macLock(); val look = Sync.macLook()
+        assertEquals("mac.lock", lock.getString("type")); assertEquals("mac.look", look.getString("type"))
+        val now = lock.getLong("at")
+        assertFalse(Sync.stale(lock, now + 60_000))
+        assertTrue("a lock that couldn't go out for 10 minutes is dropped", Sync.stale(look, now + 601_000))
+    }
 }

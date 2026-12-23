@@ -131,6 +131,9 @@ object Sync {
     fun volume(value: Int) = op("media.volume", "value" to value)
     /** `next`, `previous`, `start` or `end`: the slides remote. */
     fun slides(action: String) = op("slides.$action")
+    /** From anywhere: lock the Mac, or ask for one camera photo (answered with `look`). */
+    fun macLock() = op("mac.lock")
+    fun macLook() = op("mac.look")
     /** `id` null with a `local` id for a note made on the phone; `base` is the note's `modified` when you started editing. */
     fun noteSave(id: String?, local: String?, folder: String, title: String, body: String, base: Long) =
         op("note.save", "noteId" to id, "local" to local, "folder" to folder, "title" to title, "body" to body, "base" to base)
@@ -147,9 +150,9 @@ object Sync {
     /** Not yet taken by the Mac, and not held back (`after`, so Undo has time to take it back first). */
     fun unsent(queue: List<JSONObject>, now: Long = System.currentTimeMillis()) = queue.filter { !it.has("sent") && it.optLong("after") <= now && !stale(it, now) }
 
-    /** A focus, music or slides command that couldn't go out for 10 minutes: too late to be what you want now. */
+    /** A focus, music, slides, lock or photo command that couldn't go out for 10 minutes: too late to be what you want now. */
     fun stale(o: JSONObject, now: Long = System.currentTimeMillis()) =
-        o.optString("type").let { it.startsWith("focus.") || it.startsWith("media.") || it.startsWith("slides.") } && now - o.optLong("at", now) > 600_000
+        o.optString("type").let { it.startsWith("focus.") || it.startsWith("media.") || it.startsWith("slides.") || it.startsWith("mac.") } && now - o.optLong("at", now) > 600_000
 
     /** After the Mac took `sent`: those ops are stamped with when they went out, and stay on screen until [shown] drops them. */
     fun sent(queue: List<JSONObject>, sent: List<JSONObject>, at: Long): List<JSONObject> {
@@ -203,6 +206,8 @@ data class Snapshot(
     val media: Media? = null, val events: List<Happening> = emptyList(), val applied: Set<String> = emptySet(),
     /** The Mac's "Lock when my phone leaves" is on: send the Bluetooth code (Near). */
     val near: Boolean = false,
+    /** The Mac's lock screen is up. */
+    val locked: Boolean = false,
 ) {
     companion object {
         val EMPTY = Snapshot(0, "", emptyList(), emptyList(), emptyList(), Focus(false, false, "focus", 0, 0, 0))
@@ -235,6 +240,7 @@ data class Snapshot(
                 },
                 applied = Sync.ids(o),
                 near = o.optBoolean("near"),
+                locked = o.optBoolean("locked"),
             )
         }
 

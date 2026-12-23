@@ -225,6 +225,7 @@ object Phone {
                 NotifyListener.callAction(m.optString("key"), m.optString("type") == "call.answer")
             }
             "drop.offer", "share.file" -> Drop.handle(c, m)
+            "look" -> MacLook.got(m)
         }
     }
 

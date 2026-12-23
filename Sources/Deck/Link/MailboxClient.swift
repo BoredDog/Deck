@@ -235,6 +235,10 @@ import SwiftData
             .map { "\($0 ?? "")\u{1}\($1 ?? "")\u{1}\($2)" }
             .removeDuplicates().dropFirst().receive(on: main)
             .sink { _ in self.requestSnapshot() }.store(in: &bag)
+        // The phone shows whether the Mac is locked.
+        let dn = DistributedNotificationCenter.default()
+        Publishers.Merge(dn.publisher(for: .init("com.apple.screenIsLocked")), dn.publisher(for: .init("com.apple.screenIsUnlocked")))
+            .receive(on: main).sink { _ in self.requestSnapshot() }.store(in: &bag)
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification).receive(on: main)
             .sink { _ in self.restart() }.store(in: &bag)
         let monitor = NWPathMonitor()

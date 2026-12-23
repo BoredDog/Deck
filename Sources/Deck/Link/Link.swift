@@ -106,11 +106,13 @@ enum Link {
         case slides(String)
         case noteSave(id: String?, local: String?, title: String, body: String, base: Int64)
         case noteDelete(id: String?, local: String?, base: Int64)
+        /// The phone, from anywhere: lock this Mac, or send back one camera photo.
+        case macLock, macLook
 
         /// Only worth running right away: a late one would surprise you.
         var live: Bool {
             switch self {
-            case .focusStart, .focusStop, .mediaToggle, .mediaNext, .mediaPrevious, .mediaVolume, .slides: true
+            case .focusStart, .focusStop, .mediaToggle, .mediaNext, .mediaPrevious, .mediaVolume, .slides, .macLock, .macLook: true
             default: false
             }
         }
@@ -153,6 +155,8 @@ enum Link {
                 guard let body = s(.body) else { op = nil; return }
                 op = .noteSave(id: s(.noteId), local: s(.local), title: s(.title) ?? "", body: body, base: base)
             case "note.delete": op = .noteDelete(id: s(.noteId), local: s(.local), base: base)
+            case "mac.lock": op = .macLock
+            case "mac.look": op = .macLook
             default: op = nil
             }
         }
@@ -205,6 +209,8 @@ enum Link {
         case .mediaPrevious: NowPlaying.shared.previous()
         case .mediaVolume(let v): SystemVolume.set(v)
         case .slides(let action): RemoteInput.slides(action)
+        case .macLock: Nearby.lockScreen()   // the lock notification then sends a snapshot with `locked`
+        case .macLook: Task { await Look.snap() }
         case .noteSave(let id, let local, let title, let body, let base): PhoneNotes.save(id: id, local: local, title: title, body: body, base: base)
         case .noteDelete(let id, let local, let base): PhoneNotes.delete(id: id, local: local, base: base)
         }
@@ -271,6 +277,7 @@ enum Link {
                             sessions: sessions, media: NowPlaying.live.value.map { media($0, volume: SystemVolume.get()) } ?? NSNull(),
                             events: events(), applied: applied())
         s["near"] = Nearby.on   // the phone sends its Bluetooth code only while this is on
+        s["locked"] = Look.screenLocked()
         return s
     }
 

@@ -189,6 +189,27 @@ final class LinkTests: XCTestCase {
                        "volume is clamped; one without a value is skipped")
     }
 
+    func testMacLockAndLookOps() throws {
+        let now = Link.ms(at)
+        let list = try ops("""
+        {"ops":[{"id":"a","at":\(now),"type":"mac.lock"},{"id":"b","at":\(now),"type":"mac.look"},
+                {"id":"c","at":\(now - 700_000),"type":"mac.lock"},{"id":"d","at":\(now - 700_000),"type":"mac.look"}]}
+        """)
+        var seen: [String] = []
+        XCTAssertEqual(Link.fresh(list, seen: &seen, now: at), [.macLock, .macLook], "a lock or photo asked for over 10 minutes ago isn't run")
+    }
+
+    func testCameraShotShrinksToJPEG() throws {
+        let big = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 3000, pixelsHigh: 2000, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let png = try XCTUnwrap(big.representation(using: .png, properties: [:]))
+        let jpeg = try CameraShot.small(png)
+        XCTAssertEqual(Array(jpeg.prefix(2)), [0xFF, 0xD8], "a JPEG")
+        let rep = try XCTUnwrap(NSBitmapImageRep(data: jpeg))
+        XCTAssertEqual(rep.pixelsWide, 1280)
+        XCTAssertEqual(rep.pixelsHigh, 853)
+    }
+
     func testMediaSnapshotShape() throws {
         XCTAssertTrue(Link.media(title: nil, artist: "A", app: "Music", playing: true, volume: 40) is NSNull)
         let m = try XCTUnwrap(Link.media(title: "Song", artist: nil, app: "Spotify", playing: true, volume: nil) as? [String: Any])

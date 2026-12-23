@@ -2,13 +2,13 @@ import AppKit
 
 /// A short note from Deck, shown once right before macOS asks for a permission, saying why.
 enum Permission: String, CaseIterable {
-    case calendar, notifications, accessibility, location, automation, audioCapture, fullDiskAccess, loginItems, keychain, adminPassword, phoneLink, remoteControl, phoneNearby, calls
+    case calendar, notifications, accessibility, location, automation, audioCapture, fullDiskAccess, loginItems, keychain, adminPassword, phoneLink, remoteControl, phoneNearby, calls, camera
 
     var title: String {
         switch self {
         case .calendar: "Deck would like to see your calendar and reminders"
         case .notifications: "Deck would like to send you notifications"
-        case .accessibility: "Deck needs Accessibility for the Option double-tap"
+        case .accessibility: "Deck needs Accessibility for the right Command double-tap"
         case .location: "Deck needs your location for the weather"
         case .automation: "Deck would like to control another app"
         case .audioCapture: "Deck needs to hear your Mac's sound for the equalizer"
@@ -20,6 +20,7 @@ enum Permission: String, CaseIterable {
         case .remoteControl: "Deck needs Accessibility to use your phone as a remote"
         case .phoneNearby: "Deck would like to use Bluetooth"
         case .calls: "Deck would like to use Bluetooth for your phone's calls"
+        case .camera: "Deck would like to use the camera when your phone asks"
         }
     }
 
@@ -30,7 +31,7 @@ enum Permission: String, CaseIterable {
         case .notifications:
             "So Deck can tell you when downloads finish, events start or it's time for a break. If you say no, everything still shows in Inbox."
         case .accessibility:
-            "macOS only lets apps notice the Option key this way with Accessibility. Deck looks at the Option key only, never what you type. If you say no, use the keyboard shortcut or the top-right corner instead."
+            "macOS only lets apps notice the Command key this way with Accessibility. Deck looks at the Command key only, never what you type. If you say no, use the keyboard shortcut or the top-right corner instead."
         case .location:
             "Your location is rounded to about 1 km and used only to get a forecast. If you say no, the weather tile stays off."
         case .automation:
@@ -53,6 +54,8 @@ enum Permission: String, CaseIterable {
             "So this Mac can tell when your phone is close and lock when you walk away. Your phone sends a short code that changes every 10 minutes; only this Mac can match it. If you say no, the Mac never locks on its own."
         case .calls:
             "So this Mac can connect to your paired phone like a car kit: see who is calling, answer, and talk through the Mac's microphone and speakers. Nothing is recorded. If you say no, calls stay on your phone."
+        case .camera:
+            "So your linked phone can take one photo with this Mac's camera, to see who is at it. The photo goes only to your phone, encrypted, and isn't kept here. The camera light shows while it's on. If you say no, the phone can still lock the Mac."
         }
     }
 

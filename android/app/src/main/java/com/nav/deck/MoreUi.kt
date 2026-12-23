@@ -132,6 +132,7 @@ private fun YourMacPage(resumes: Int, push: (String) -> Unit, back: () -> Unit) 
             FocusSection(snap.focus)
             QuietSection(resumes)
             snap.media?.let { NowPlayingSection(it) }
+            MacLookSection(snap.locked)
         }
         if (snap?.near == true) NearSection(resumes)
         PhoneSection(resumes, push)
